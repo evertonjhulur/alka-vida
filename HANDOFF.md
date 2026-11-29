@@ -3626,3 +3626,24 @@ What changed:
 
 Tests: roundsheet.test.ts (+1). API 741 pass, web 16 pass, tsc clean,
 vite build OK.
+
+## Payment method on Sales transactions (28 Nov 2026)
+
+Everton: "for the sales report I would like to include a column for the
+payment method".
+
+- api reports.ts salesTransactions: each row now carries `paymentMethod`,
+  worked out from the Confirmed payments attached to the invoice, summed
+  per method (so a payment and its reversal cancel out), largest first,
+  joined with " + " (e.g. "Bank Transfer + Cash"). "Credit note" is added
+  when a credit note has been applied to the invoice. Nothing paid reads
+  "Not paid yet"; a J$0 invoice (complimentary) reads "No charge"; credit
+  note rows are blank. Account credit applied later keeps the method the
+  money was taken in (the payment row moves/splits onto the invoice).
+  Provisional (unsettled round) money is not counted.
+- web Reports.tsx, Sales transactions tab: new **Payment method** column
+  after Status (muted for Not paid yet / No charge); the CSV download gets
+  a "Payment method" column after Status.
+
+Tests: paymentmethod.test.ts (3). API 744 pass, web 16 pass, web tsc +
+vite build OK.

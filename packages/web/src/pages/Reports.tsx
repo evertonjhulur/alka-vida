@@ -69,6 +69,8 @@ interface Txn {
   orders: string | null; customerPo: string | null; against: string | null;
   subtotalCents: number; discountCents: number; netCents: number; gctCents: number; totalCents: number;
   balanceCents: number; status: string; zone: string | null; deliveredOn: string | null;
+  /** How it was paid, e.g. "Cash", "Cash + Bank Transfer", "Not paid yet" (28 Nov 2026). */
+  paymentMethod?: string;
 }
 interface RoundRow {
   id: string; date: string; zone: string; driver: string | null; status: string; started: boolean;
@@ -281,10 +283,10 @@ export default function Reports() {
     } else if (tab === 'transactions' && txns) {
       downloadCsv(file('sales-transactions'), [
         ['Date', 'Type', 'Number', 'Customer', 'Order', 'Customer PO', 'Against invoice', 'Subtotal', 'Discount',
-          'Net before GCT', 'GCT', 'Total', 'Still owed', 'Status', 'Round', 'Delivered'],
+          'Net before GCT', 'GCT', 'Total', 'Still owed', 'Status', 'Payment method', 'Round', 'Delivered'],
         ...txns.map((t) => [t.date, t.type, t.number, t.customer, t.orders ?? '', t.customerPo ?? '', t.against ?? '',
           dollars(t.subtotalCents), dollars(t.discountCents), dollars(t.netCents), dollars(t.gctCents), dollars(t.totalCents),
-          t.type === 'Invoice' ? dollars(t.balanceCents) : '', t.status, t.zone ?? '', t.deliveredOn ?? '']),
+          t.type === 'Invoice' ? dollars(t.balanceCents) : '', t.status, t.paymentMethod ?? '', t.zone ?? '', t.deliveredOn ?? '']),
         [],
         ['', '', '', '', '', '', 'Totals', dollars(txns.reduce((a, t) => a + t.subtotalCents, 0)),
           dollars(txns.reduce((a, t) => a + t.discountCents, 0)), dollars(txns.reduce((a, t) => a + t.netCents, 0)),
@@ -379,7 +381,7 @@ export default function Reports() {
         <table className="orders-table">
           <thead>
             <tr><th>Date</th><th>Number</th><th>Customer</th><th>Order</th>
-              <th className="num">Before GCT</th><th className="num">GCT</th><th className="num">Total</th><th>Status</th></tr>
+              <th className="num">Before GCT</th><th className="num">GCT</th><th className="num">Total</th><th>Status</th><th>Payment method</th></tr>
           </thead>
           <tbody>
             {txns.map((t) => (
@@ -394,6 +396,10 @@ export default function Reports() {
                 <td data-label="GCT" className="num">{money(t.gctCents)}</td>
                 <td data-label="Total" className="num"><strong>{money(t.totalCents)}</strong></td>
                 <td data-label="Status" className="small">{t.status}</td>
+                <td data-label="Payment method" className="small">
+                  {!t.paymentMethod ? '—'
+                    : t.paymentMethod === 'Not paid yet' || t.paymentMethod === 'No charge'
+                      ? <span className="muted">{t.paymentMethod}</span> : t.paymentMethod}</td>
               </tr>
             ))}
             <tr className="group-row">
@@ -401,7 +407,7 @@ export default function Reports() {
               <td className="num"><strong>{money(sum('netCents'))}</strong></td>
               <td className="num"><strong>{money(sum('gctCents'))}</strong></td>
               <td className="num"><strong>{money(sum('totalCents'))}</strong></td>
-              <td />
+              <td /><td />
             </tr>
           </tbody>
         </table>

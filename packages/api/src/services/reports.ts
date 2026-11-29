@@ -619,6 +619,7 @@ export async function salesTransactions(db: Db, from?: string | null, to?: strin
     linked_number: string | null; subtotal_cents: number; discount_cents: number; gct_cents: number;
     total_cents: number; balance_cents: number; status: string; zone: string | null;
     delivered_on: string | null; notes: string | null;
+    pay_methods: string | null; credit_applied: boolean;
   }>(
     `SELECT i.id AS invoice_id, i.invoice_number, i.invoice_date::text AS invoice_date, i.is_credit_note,
             c.name AS customer_name, c.id AS customer_id,
@@ -633,7 +634,17 @@ export async function salesTransactions(db: Db, from?: string | null, to?: strin
             CASE WHEN i.discount_status = 'Approved' THEN i.discount_amount_cents ELSE 0 END AS discount_cents,
             i.gct_cents, i.grand_total_cents AS total_cents,
             l.balance_cents, l.status,
-            ds.zone, ds.delivery_date::text AS delivered_on, i.notes
+            ds.zone, ds.delivery_date::text AS delivered_on, i.notes,
+            -- How it was paid (Everton, 28 Nov 2026): the methods of the
+            -- confirmed money on the invoice, largest first. Summed per
+            -- method so a reversed payment cancels itself out.
+            (SELECT string_agg(m.method, ' + ' ORDER BY m.cents DESC, m.method)
+               FROM (SELECT p.method, SUM(p.amount_cents) AS cents FROM payments p
+                      WHERE p.invoice_id = i.id AND p.status = 'Confirmed'
+                      GROUP BY p.method HAVING SUM(p.amount_cents) > 0) m) AS pay_methods,
+            EXISTS (SELECT 1 FROM credit_applications a
+                      JOIN invoices cn ON cn.id = a.credit_note_id AND cn.lifecycle <> 'Cancelled'
+                     WHERE a.invoice_id = i.id) AS credit_applied
      FROM invoices i
      JOIN customers c ON c.id = i.customer_id
      JOIN invoice_ledger l ON l.invoice_id = i.id
@@ -663,8 +674,29 @@ export async function salesTransactions(db: Db, from?: string | null, to?: strin
       totalCents: sign * Math.abs(num(r.total_cents)),
       balanceCents: num(r.balance_cents), status: r.status,
       zone: r.zone, deliveredOn: r.delivered_on, notes: r.notes,
+      paymentMethod: paymentMethodLabel(r.is_credit_note, num(r.total_cents), num(r.balance_cents),
+        r.pay_methods, r.credit_applied),
     };
   });
+}
+
+/**
+ * The Payment method column on Sales transactions (Everton, 28 Nov 2026).
+ * The methods of the money on the invoice ("Cash", "Cash + Bank Transfer"),
+ * "Credit note" where credit settled part of it, "Not paid yet" when nothing
+ * has been paid, and "No charge" for a J$0 invoice (complimentary water).
+ * A credit note has no payment method.
+ */
+export function paymentMethodLabel(
+  isCreditNote: boolean, totalCents: number, balanceCents: number,
+  methods: string | null, creditApplied: boolean,
+): string {
+  if (isCreditNote) return '';
+  const parts = methods ? methods.split(' + ') : [];
+  if (creditApplied) parts.push('Credit note');
+  if (parts.length) return parts.join(' + ');
+  if (totalCents <= 0) return 'No charge';
+  return balanceCents > 0 ? 'Not paid yet' : '';
 }
 
 /* ------------------------------------------------------------------ */
