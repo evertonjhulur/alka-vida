@@ -100,6 +100,8 @@ export interface ReminderRow {
   /** Already reminded for this day, and how. */
   remindedBy: string[];
   remindedAt: string | null;
+  /** First name of whoever sent the latest reminder. */
+  remindedByName: string | null;
 }
 
 /**
@@ -262,8 +264,8 @@ export async function remindersFor(db: Db, opts: { date?: string | null; actor?:
     extrasOf.set(a.customer_id, list);
   }
 
-  const sent = await db.query<{ customer_id: string; channel: string; sent_at: string }>(
-    `SELECT customer_id, channel, sent_at FROM order_reminders WHERE for_date = $1::date AND ok
+  const sent = await db.query<{ customer_id: string; channel: string; sent_at: string; sent_by_name: string | null }>(
+    `SELECT customer_id, channel, sent_at, sent_by_name FROM order_reminders WHERE for_date = $1::date AND ok
      ORDER BY sent_at`, [date],
   );
 
@@ -310,7 +312,9 @@ export async function remindersFor(db: Db, opts: { date?: string | null; actor?:
       canEmail: !!c.email?.trim() && c.service_emails !== false,
       emailBlocked: !c.email?.trim() ? 'No email address' : c.service_emails === false ? 'Turned off service emails' : null,
       remindedBy: [...new Set(mine.map((s) => s.channel))],
-      remindedAt: mine.at(-1)?.sent_at ?? null,
+      remindedAt: mine.at(-1)?.sent_at ? new Date(mine.at(-1)!.sent_at).toISOString() : null,
+      // First name of whoever sent the latest one: "2:14 pm by Shanice" (30 Nov 2026).
+      remindedByName: String(mine.at(-1)?.sent_by_name ?? '').trim().split(/\s+/)[0] || null,
     });
   }
   return { date, today, weekday: wd, when, heading, template, maxTemplate: MAX_TEMPLATE, mailConfigured: mailConfigured(), rows };
@@ -398,4 +402,153 @@ export async function setReminderTemplate(db: Db, actor: Actor, template: string
      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, [t],
   );
   return t;
+}
+
+/* ------------------------------------------------------------------ */
+/* Reminders history (Everton, 30 Nov 2026)                            */
+/* ------------------------------------------------------------------ */
+
+/** One reminder that went out (or an email that failed). */
+export interface HistorySend {
+  channel: 'WhatsApp' | 'Email';
+  /** When "Send on WhatsApp" was pressed, or the email went to the mail service. */
+  at: string;
+  /** Who sent it, as their login was named then. */
+  by: string | null;
+  byId: string | null;
+  ok: boolean;
+  /** Why an email failed. */
+  detail: string | null;
+}
+
+/**
+ * - OrderedAfter: reminded, then an order came in for that day.
+ * - AlreadyOrdered: an order was in before the reminder went.
+ * - NoOrder: reminded, no order for that day.
+ * - NoReminderNeeded: not reminded, but they ordered anyway.
+ * - NotReminded: due that day, never reminded, no order. The gap to look at.
+ * - NotYet: as NotReminded, for a day still to come.
+ */
+export type HistoryOutcome = 'OrderedAfter' | 'AlreadyOrdered' | 'NoOrder' | 'NoReminderNeeded' | 'NotReminded' | 'NotYet';
+
+export interface HistoryRow {
+  customerId: string;
+  name: string;
+  zone: string | null;
+  /** The delivery day the reminder was about. */
+  forDate: string;
+  /** Due that day by the customer's delivery days as they are set now. */
+  due: boolean;
+  sends: HistorySend[];
+  order: { id: string; number: string; placedAt: string; status: string } | null;
+  outcome: HistoryOutcome;
+}
+
+/** The longest stretch one history page covers. */
+export const MAX_HISTORY_DAYS = 92;
+
+/**
+ * Who was reminded to order, when, by whom and how, for a delivery day or a
+ * stretch of days (Everton, 30 Nov 2026): every customer due each day (their
+ * own delivery days or their zone's, or an extra address's days), plus anyone
+ * reminded that day, with every reminder sent and whether an order came in.
+ *
+ * "Due" uses the delivery days as they are set now; the app keeps no history
+ * of them. With `customerId`, only that customer.
+ */
+export async function reminderHistory(
+  db: Db, actor: Actor,
+  opts: { from?: string | null; to?: string | null; customerId?: string | null } = {},
+): Promise<{ from: string; to: string; today: string; rows: HistoryRow[]; senders: Array<{ id: string | null; name: string }> }> {
+  requireRole(actor, 'admin', 'user');
+  const today = businessToday();
+  const from = reminderDay(opts.from || today, { allowPast: true });
+  const to = reminderDay(opts.to || from, { allowPast: true });
+  if (to < from) throw new RuleViolation('the "to" day is before the "from" day.');
+  const span = Math.round((Date.parse(`${to}T12:00:00Z`) - Date.parse(`${from}T12:00:00Z`)) / 86_400_000) + 1;
+  if (span > MAX_HISTORY_DAYS) throw new RuleViolation(`pick ${MAX_HISTORY_DAYS} days or fewer at a time.`);
+  const customerId = opts.customerId?.trim() || null;
+  if (customerId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(customerId)) {
+    throw new RuleViolation('that customer could not be found.');
+  }
+
+  const due = await db.query<{ customer_id: string; day: string }>(
+    `WITH days AS (
+       SELECT d::date AS day, to_char(d, 'Dy') AS wd FROM generate_series($1::date, $2::date, interval '1 day') d)
+     SELECT c.id AS customer_id, days.day::text AS day
+     FROM days
+     JOIN customers c ON c.active AND NOT c.is_walk_in
+       AND (c.created_at AT TIME ZONE 'America/Jamaica')::date <= days.day
+       AND ($3::uuid IS NULL OR c.id = $3::uuid)
+     LEFT JOIN delivery_zones z ON z.name = c.delivery_zone
+     WHERE (CASE WHEN cardinality(c.delivery_days) > 0 THEN days.wd = ANY(c.delivery_days)
+                 ELSE days.wd = ANY(COALESCE(z.run_days, '{}')) END)
+        OR EXISTS (SELECT 1 FROM customer_addresses ca
+                   WHERE ca.customer_id = c.id AND ca.active AND ca.is_delivery AND days.wd = ANY(ca.delivery_days))`,
+    [from, to, customerId],
+  );
+
+  const sends = await db.query<{
+    customer_id: string; day: string; channel: 'WhatsApp' | 'Email'; sent_at: string;
+    sent_by: string | null; sent_by_name: string | null; ok: boolean; detail: string | null;
+  }>(
+    `SELECT customer_id, for_date::text AS day, channel, sent_at, sent_by, sent_by_name, ok, detail
+     FROM order_reminders
+     WHERE for_date BETWEEN $1::date AND $2::date AND ($3::uuid IS NULL OR customer_id = $3::uuid)
+     ORDER BY sent_at`,
+    [from, to, customerId],
+  );
+
+  const orders = await db.query<{ customer_id: string; day: string; id: string; order_number: string; created_at: string; status: string }>(
+    `SELECT DISTINCT ON (customer_id, requested_delivery_date)
+            customer_id, requested_delivery_date::text AS day, id, order_number, created_at, status
+     FROM customer_orders
+     WHERE requested_delivery_date BETWEEN $1::date AND $2::date
+       AND status <> 'Cancelled' AND delivery_mode <> 'Counter'
+       AND ($3::uuid IS NULL OR customer_id = $3::uuid)
+     ORDER BY customer_id, requested_delivery_date, created_at`,
+    [from, to, customerId],
+  );
+
+  const key = (c: string, d: string) => `${c}|${d}`;
+  const rowsByKey = new Map<string, { customerId: string; day: string; due: boolean; sends: HistorySend[] }>();
+  const touch = (c: string, d: string) => {
+    const k = key(c, d);
+    let r = rowsByKey.get(k);
+    if (!r) { r = { customerId: c, day: d, due: false, sends: [] }; rowsByKey.set(k, r); }
+    return r;
+  };
+  for (const d of due) touch(d.customer_id, d.day).due = true;
+  for (const s of sends) {
+    touch(s.customer_id, s.day).sends.push({
+      channel: s.channel, at: new Date(s.sent_at).toISOString(), by: s.sent_by_name, byId: s.sent_by, ok: s.ok, detail: s.detail,
+    });
+  }
+  const orderOf = new Map(orders.map((o) => [key(o.customer_id, o.day), o]));
+
+  const ids = [...new Set([...rowsByKey.values()].map((r) => r.customerId))];
+  const names = ids.length === 0 ? [] : await db.query<{ id: string; name: string; delivery_zone: string | null }>(
+    `SELECT id, name, delivery_zone FROM customers WHERE id = ANY($1::uuid[])`, [ids],
+  );
+  const nameOf = new Map(names.map((n) => [n.id, n]));
+
+  const rows: HistoryRow[] = [];
+  for (const r of rowsByKey.values()) {
+    const o = orderOf.get(key(r.customerId, r.day));
+    const order = o ? { id: o.id, number: o.order_number, placedAt: new Date(o.created_at).toISOString(), status: o.status } : null;
+    const firstOk = r.sends.find((s) => s.ok);
+    let outcome: HistoryOutcome;
+    if (firstOk) outcome = !order ? 'NoOrder' : order.placedAt > firstOk.at ? 'OrderedAfter' : 'AlreadyOrdered';
+    else outcome = order ? 'NoReminderNeeded' : r.day > today ? 'NotYet' : 'NotReminded';
+    const c = nameOf.get(r.customerId);
+    rows.push({
+      customerId: r.customerId, name: c?.name ?? '(customer removed)', zone: c?.delivery_zone ?? null,
+      forDate: r.day, due: r.due, sends: r.sends, order, outcome,
+    });
+  }
+  rows.sort((a, b) => (a.forDate === b.forDate ? a.name.localeCompare(b.name) : b.forDate.localeCompare(a.forDate)));
+
+  const senders = new Map<string, { id: string | null; name: string }>();
+  for (const s of sends) if (s.sent_by_name) senders.set(s.sent_by ?? s.sent_by_name, { id: s.sent_by, name: s.sent_by_name });
+  return { from, to, today, rows, senders: [...senders.values()].sort((a, b) => a.name.localeCompare(b.name)) };
 }

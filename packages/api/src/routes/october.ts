@@ -113,6 +113,11 @@ export function registerOctoberRoutes(
 
   app.get('/api/reminders', office, async (req) =>
     reminders.remindersFor(db, { date: ((req.query ?? {}) as { date?: string }).date ?? null, actor: actorOf(req as Req) }));
+  // Who was reminded, when, by whom and how; and who was missed (30 Nov 2026).
+  app.get('/api/reminders/history', office, async (req) => {
+    const q = (req.query ?? {}) as { from?: string; to?: string; customer?: string };
+    return reminders.reminderHistory(db, actorOf(req as Req), { from: q.from ?? null, to: q.to ?? null, customerId: q.customer ?? null });
+  });
   app.post('/api/reminders/:customerId/sent', office, async (req) => {
     const b = (req.body ?? {}) as { date?: string };
     await reminders.markReminded(db, actorOf(req as Req), (req.params as { customerId: string }).customerId, b.date ?? '');

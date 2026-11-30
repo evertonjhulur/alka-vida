@@ -16,6 +16,7 @@ import { buildTransactions, type Tx } from '../lib/transactions';
 import { PaymentFixPanel, PaymentMenu, usePaymentFix, viewPaymentReceipt } from '../components/PaymentMenu';
 import { gctTotal } from '../lib/gct';
 import BottleHistory from '../components/BottleHistory';
+import { CustomerReminders } from './ReminderHistory';
 
 interface Customer {
   id: string; name: string; phone: string; email: string;
@@ -1100,6 +1101,7 @@ export default function CustomerRecord({ session }: { session: Session }) {
                   </p>
                 </div>
               )}
+            <CustomerReminders customerId={c.id} />
           </div>
         </div>
       )}

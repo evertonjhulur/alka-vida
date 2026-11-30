@@ -62,6 +62,7 @@ import AuditLog from './pages/AuditLog';
 import NotificationSettings from './pages/NotificationSettings';
 import Messages from './pages/Messages';
 import Reminders from './pages/Reminders';
+import ReminderHistory from './pages/ReminderHistory';
 import SendEmail from './pages/SendEmail';
 import MoneySettings from './pages/MoneySettings';
 import DriverCollection from './pages/DriverCollection';
@@ -159,6 +160,8 @@ const CUSTOMERS: Tab[] = [['/customers', 'Customers'], ['/messages', 'Messages &
 const INVOICES: Tab[] = [['/invoices', 'Invoices'], ['/credit-notes', 'Credit notes']];
 const STOCK: Tab[] = [['/stock', 'Stock levels'], ['/stock-count', 'Count'], ['/bottle-pool', 'Bottle pool']];
 const PURCHASING: Tab[] = [['/purchase-orders', 'Purchase orders'], ['/suppliers', 'Suppliers'], ['/materials', 'Raw materials']];
+/** Who to remind now, and who was reminded when, by whom (30 Nov 2026). */
+const REMINDERS: Tab[] = [['/reminders', 'To send'], ['/reminders/history', 'History']];
 const PEOPLE: Tab[] = [['/employees', 'Employees'], ['/users', 'Logins']];
 
 /**
@@ -369,7 +372,8 @@ function Shell({ session }: { session: Session }) {
           <Route path="/products/import" element={<ProductImport />} />
           <Route path="/settings/notifications" element={<><BackToSettings /><NotificationSettings session={session} /></>} />
           <Route path="/messages" element={<><SectionTabs tabs={CUSTOMERS} /><Messages session={session} /></>} />
-          <Route path="/reminders" element={<Reminders />} />
+          <Route path="/reminders" element={<><SectionTabs tabs={REMINDERS} /><Reminders /></>} />
+          <Route path="/reminders/history" element={<><SectionTabs tabs={REMINDERS} /><ReminderHistory /></>} />
           <Route path="/send" element={<SendEmail />} />
           <Route path="/payments" element={<Payments />} />
           <Route path="/invoices/:invoiceId" element={<InvoiceDetail session={session} />} />

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../lib/api';
-import { money, todayInJamaica, when } from '../lib/format';
+import { date as isoDate, day, money, time, todayInJamaica, when } from '../lib/format';
 import { ask } from '../components/Dialog';
 
 /**
@@ -20,11 +20,25 @@ interface Row {
   phone: string | null; whatsapp: string | null; email: string | null;
   usual: string | null; lastOrderOn: string | null; balanceCents: number;
   message: string; whatsappLink: string | null; canEmail: boolean; emailBlocked?: string | null;
-  remindedBy: string[]; remindedAt: string | null;
+  remindedBy: string[]; remindedAt: string | null; remindedByName?: string | null;
 }
 interface Data {
   date: string; today?: string; weekday: string; when: string; heading?: string; maxTemplate?: number;
   template: string; mailConfigured: boolean; rows: Row[];
+}
+
+/**
+ * "Sent · WhatsApp · 2:14 pm by Shanice" (30 Nov 2026): when the latest one
+ * went and who sent it; the day too when it was not today.
+ */
+function sentWords(r: Row): string {
+  const parts = ['Sent'];
+  if (r.remindedBy.length) parts.push(r.remindedBy.join(', '));
+  if (r.remindedAt) {
+    const at = isoDate(r.remindedAt) === todayInJamaica() ? time(r.remindedAt) : `${day(r.remindedAt)}, ${time(r.remindedAt)}`;
+    parts.push(r.remindedByName ? `${at} by ${r.remindedByName}` : at);
+  }
+  return parts.join(' · ');
 }
 
 export default function Reminders() {
@@ -216,7 +230,7 @@ export default function Reminders() {
                 {!r.canEmail && r.emailBlocked && <div className="small no-email" title={r.emailBlocked}>No email: {r.emailBlocked.toLowerCase()}</div>}
               </div>
               <div className="remind-actions">
-                {done(r) && <span className="chip ok">Sent{r.remindedBy.length ? ` · ${r.remindedBy.join(', ')}` : ''}</span>}
+                {done(r) && <span className="chip ok">{sentWords(r)}</span>}
                 {r.whatsappLink ? (
                   <a className={`button-link ${done(r) ? 'secondary' : 'whatsapp'}${saving[r.customerId] ? ' is-busy' : ''}`} href={r.whatsappLink}
                      target="_blank" rel="noreferrer" aria-disabled={!!saving[r.customerId]} onClick={(e) => sentOnWhatsApp(r, e)}>

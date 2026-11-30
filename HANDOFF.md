@@ -3647,3 +3647,41 @@ payment method".
 
 Tests: paymentmethod.test.ts (3). API 744 pass, web 16 pass, web tsc +
 vite build OK.
+
+## Order reminders: time and sender, and a history (30 Nov 2026)
+
+Everton asked whether he could track when reminders are sent. The app already
+logged every reminder in `order_reminders` (customer, delivery day, channel,
+sent_by / sent_by_name, sent_at, ok, detail) but only showed a "Sent ·
+WhatsApp" tag. He approved both additions.
+
+- **To send tab** (pages/Reminders.tsx): the tag now reads
+  "Sent · WhatsApp · 2:14 pm by Shanice" (the day too when not today).
+  `remindersFor` returns `remindedByName` (first name of the latest sender);
+  `remindedAt` is now an ISO string.
+- **History tab** (pages/ReminderHistory.tsx, route /reminders/history; the
+  Tomorrow's reminders menu item now has tabs To send / History):
+  - A delivery day (default today) or a stretch (‹ Earlier / Later ›, Today,
+    Tomorrow, Last 7 days; up to 92 days).
+  - One row per customer per day: every reminder sent (channel, time, sender;
+    failed emails in red with the reason), the order for that day if any
+    (number, when placed, status), and a result: Ordered after the reminder /
+    Had already ordered / Reminded, no order (… yet, for a day to come) /
+    Ordered without a reminder / Not reminded (due, past day, no order) /
+    Not reminded yet.
+  - Filters: Show (Everyone, Reminded, Due not reminded, Ordered, Reminded no
+    order), Sent by, customer name. Summary line with counts.
+  - `?customer=<id>` shows one customer over the last 60 days.
+- **Customer page › Overview**: "Order reminders" panel (last 30 days, latest
+  4 with sends, count of due days with no reminder and no order, See all).
+  Office side only; the portal is unchanged.
+- API: `GET /api/reminders/history?from&to&customer` (office/admin) →
+  `reminderHistory()` in services/reminders.ts. "Due" is worked out per day
+  with generate_series from the customer's delivery days (or the zone's run
+  days) and extra addresses' days AS SET NOW (no history of them is kept);
+  customers created after the day are left out. The order is the earliest
+  non-cancelled, non-counter order for that delivery day.
+- WhatsApp time = when "Send on WhatsApp" was pressed (click-to-chat; the app
+  cannot see the send inside WhatsApp). Undo still deletes the tick, so an
+  undone reminder does not appear.
+- No migration. Tests: test/reminderhistory.test.ts (4).
