@@ -507,7 +507,7 @@ export default function RouteDetail({ session }: { session: Session }) {
         <SortStopsPanel sheetId={sheet.id} onDone={done} />
       )}
 
-      <div className="inv-grid">
+      <div className="inv-grid round-grid">
         <section className="panel" style={{ padding: 0 }}>
           <div className="panel-pad" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
             <h2 style={{ margin: 0, fontSize: 17 }}>Stops, in visit order</h2>
@@ -573,14 +573,18 @@ export default function RouteDetail({ session }: { session: Session }) {
                       <>{money(Number(s.payment_amount_cents))}<div className="muted small">{(s.payment_method ?? '').toLowerCase()}</div></>
                     ) : s.stop_outcome === 'Delivered' ? <span className="muted small">on account</span> : <span className="muted">—</span>}
                   </td>
-                  <td className="num order-actions">
+                  <td className="num order-actions stop-actions">
+                    {/* The buttons wrap onto a second line rather than spill past the panel (30 Nov 2026). */}
+                    <div className="act-wrap">
                     {open && office && s.stop_outcome === 'Pending' && (
                       <>
-                        <button type="button" className="secondary more-button" disabled={busy || i === 0}
-                                onClick={() => move(i, -1)} aria-label={`Visit ${s.customer_name} earlier`}>↑</button>
-                        <button type="button" className="secondary more-button"
-                                disabled={busy || i === sheet.stops.length - 1}
-                                onClick={() => move(i, 1)} aria-label={`Visit ${s.customer_name} later`}>↓</button>
+                        <span className="act-pair">
+                          <button type="button" className="secondary more-button" disabled={busy || i === 0}
+                                  onClick={() => move(i, -1)} aria-label={`Visit ${s.customer_name} earlier`}>↑</button>
+                          <button type="button" className="secondary more-button"
+                                  disabled={busy || i === sheet.stops.length - 1}
+                                  onClick={() => move(i, 1)} aria-label={`Visit ${s.customer_name} later`}>↓</button>
+                        </span>
                         {s.order_ref && (
                           <button type="button" className="secondary" disabled={busy}
                                   onClick={() => setToRound({ mode: 'move', stopIds: [s.id] })}>Move</button>
@@ -590,6 +594,7 @@ export default function RouteDetail({ session }: { session: Session }) {
                       </>
                     )}
                     <Link to={`/route/stop/${s.id}`}>Open</Link>
+                    </div>
                   </td>
                 </tr>
               ))}

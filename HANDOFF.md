@@ -3685,3 +3685,32 @@ WhatsApp" tag. He approved both additions.
   cannot see the send inside WhatsApp). Undo still deletes the tick, so an
   undone reminder does not appear.
 - No migration. Tests: test/reminderhistory.test.ts (4).
+
+## Layout audit: nothing spills out of its box (30 Nov 2026)
+
+The Florida team sent a screenshot of a round page where the stop buttons
+(↑ ↓ Move Remove Open) ran past the Stops panel and over "Cash and bottles so
+far". Everton asked for an audit of the whole app and fixes.
+
+- **Audit:** a local copy with long customer names and addresses, rounds with
+  stops in each state, invoices; every office, driver, portal and public
+  screen, every in-page tab, and the Move/Merge panels, at 1536, 1366, 1280,
+  1250, 1180, 1024, 768 and 390px wide. Each screen was checked for anything
+  running past its panel, panels overlapping each other, the page running
+  wider than the screen, and clipped button text.
+- **Found:** only the round page overlapped, between about 1100 and 1370px.
+  Cause: `.inv-grid`'s side column plus `.order-actions { white-space: nowrap }`;
+  and the "too-wide tables scroll inside their own panel" rule
+  (`.main .panel:not(:has(.row-menu)):not(:has(.deskbar-pop)) { overflow-x: auto }`)
+  only applied below 1100px.
+- **Fixed (styles.css, end of file; RouteDetail.tsx):**
+  - That safety-net rule now applies at every width, so a too-wide table can
+    never run over its neighbour again.
+  - The stop buttons sit in `.act-wrap` (flex, wraps; ↑ ↓ kept together in
+    `.act-pair`; min-width 165px, none on phones), so they wrap to a second
+    line: "↑ ↓ Move" / "Remove Open".
+  - The round page (`.round-grid`) goes to one column at 1250px and below,
+    with the truck and cash boxes under the stops, as on a tablet.
+- **Re-audit:** no overlaps or spills at any width. Left as they are: wide
+  tables that scroll sideways inside their own panel on tablets and phones
+  (customers, materials, settlement, paper-sheet entry), as designed.

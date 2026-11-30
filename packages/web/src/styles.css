@@ -1336,7 +1336,6 @@ a.button-link.is-busy { opacity: .6; pointer-events: none; }
  * filters wrap and stack. (A panel holding row menus is left alone: a
  * scrolling box would clip the menu.) */
 @media (max-width: 1100px) {
-  .main .panel:not(:has(.row-menu)):not(:has(.deskbar-pop)) { overflow-x: auto; }
   .row, .filter-row, .list-filters, .panel-head { flex-wrap: wrap; }
   .main input, .main select, .main textarea { max-width: 100%; }
   .main .field { min-width: 0; max-width: 100%; }
@@ -1896,3 +1895,21 @@ button.auth-eye:hover { background: #eef5fb; color: var(--ink); }
   .auth-h1 { font-size: 34px; }
   .auth-two { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* ---------- Nothing spills out of its box (layout audit, 30 Nov 2026) ----------
+ * The safety net that made a too-wide table scroll inside its own panel only
+ * applied below 1100px; on laptop screens (about 1100-1370px) a table could run
+ * past its panel and over the one beside it. It now applies at every width. */
+.main .panel:not(:has(.row-menu)):not(:has(.deskbar-pop)) { overflow-x: auto; }
+/*
+ * A row's buttons wrap onto a second line instead of running past the edge of
+ * the panel into the one beside it (the round page's stop buttons did). */
+td.order-actions:has(> .act-wrap) { white-space: normal; }
+.act-wrap { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; min-width: 165px; }
+@media (max-width: 760px) { .act-wrap { min-width: 0; } }
+.act-wrap > .act-pair { display: inline-flex; gap: 6px; white-space: nowrap; }
+.act-wrap > * + * { margin-left: 0; }
+/* The round page needs more room than the side column leaves it below about
+ * 1250px: the truck and cash boxes go under the stops there, as they already
+ * do on a tablet, so every stop's buttons stay in view. */
+@media (max-width: 1250px) { .round-grid { grid-template-columns: minmax(0, 1fr); } }
