@@ -23,12 +23,14 @@ import { applyApprovedPaymentFix, type PaymentFix } from './paymentfix.ts';
 import { placeOnDeliverySheet, sameDayCheck } from './orders.ts';
 import { businessToday } from './core.ts';
 import { autoApplyLinked } from './creditapply.ts';
+import { decideComplimentary } from './complimentary.ts';
 
 export interface PendingApproval {
   /** For a StopCorrection, the proposed changes awaiting approval. */
   payload?: Record<string, unknown> | null;
   id: string;
-  requestType: 'Discount' | 'CreditNote' | 'StopCorrection' | 'SameDayOrder' | 'PaymentChange' | 'SpecialDayOrder';
+  requestType: 'Discount' | 'CreditNote' | 'StopCorrection' | 'SameDayOrder' | 'PaymentChange' | 'SpecialDayOrder'
+    | 'Complimentary';
   entityType: string;
   entityId: string;
   entityLabel: string | null;
@@ -285,7 +287,14 @@ export async function reviewApproval(
     }
 
     let orderCancelled = false;
-    if (req.request_type === 'Discount' && req.entity_type === 'CustomerOrder') {
+    if (req.request_type === 'Complimentary') {
+      // One-off complimentary water from office staff (24 Nov 2026): held
+      // before it went out, or reviewed after the fact at the counter.
+      const after = !!(req.payload as unknown as { afterTheFact?: boolean } | null)?.afterTheFact;
+      const r = await decideComplimentary(t, actor, req.entity_id, decision,
+        { cancel: opts.cancel === true && decision === 'Rejected', afterTheFact: after });
+      orderCancelled = r.cancelled;
+    } else if (req.request_type === 'Discount' && req.entity_type === 'CustomerOrder') {
       // A discount put on an order by office staff (19 Nov 2026).
       await decideOrderDiscount(t, req.entity_id, decision);
     } else if (req.request_type === 'SameDayOrder' || req.request_type === 'SpecialDayOrder') {
@@ -429,11 +438,15 @@ async function decideSameDayOrder(
       date = tomorrow.d;
     }
   }
+  // Complimentary water still waiting (24 Nov 2026): the day is settled, but
+  // it stays held until that is decided too.
+  const compWaiting = !!(await t.maybeOne(
+    `SELECT 1 FROM order_line_items WHERE order_id = $1 AND comp_pending`, [orderId]));
   await t.query(
-    `UPDATE customer_orders SET needs_review = false, requested_delivery_date = $2 WHERE id = $1`,
-    [orderId, date],
+    `UPDATE customer_orders SET needs_review = $3, requested_delivery_date = $2 WHERE id = $1`,
+    [orderId, date, compWaiting],
   );
-  if (o.delivery_mode === 'Delivery') {
+  if (o.delivery_mode === 'Delivery' && !compWaiting) {
     await placeOnDeliverySheet(t, orderId, o.customer_id, date, o.address_id);
   }
   await audit(t, actor, 'update', 'CustomerOrder', orderId, o.order_number, {

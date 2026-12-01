@@ -431,6 +431,17 @@ async function drawInvoice(doc: PDFKit.PDFDocument, db: Db, invoiceId: string) {
       const cases = num(l.cases as number);
       const loose = num(l.loose_bottles as number);
       const unit = cases > 0 ? num(l.price_per_case_cents as number) : num(l.price_per_bottle_cents as number);
+      // Complimentary water (24 Nov 2026): shown at nothing, with what it is worth.
+      if (l.complimentary) {
+        const value = cases > 0 ? num(l.value_per_case_cents as number) : num(l.value_per_bottle_cents as number);
+        return {
+          date: dmy(l.delivered_on ?? ledger.invoiceDate),
+          prod: String(l.product_name ?? ''),
+          desc: describe(l) + `\nComplimentary${value ? ` (value ${cash(value)} each)` : ''}` + (l.reference ? `\n${String(l.reference)}` : ''),
+          qty: cases > 0 ? `${cases} cs` : String(loose),
+          rate: cash(0), amt: cash(0),
+        };
+      }
       return {
         date: dmy(l.delivered_on ?? ledger.invoiceDate),
         prod: String(l.product_name ?? ''),

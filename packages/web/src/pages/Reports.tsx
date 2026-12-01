@@ -26,6 +26,8 @@ interface Sales {
   };
   /** Delivered to weekly/monthly customers, not invoiced yet (27 Oct 2026). */
   notInvoiced?: NotInvoiced;
+  /** Complimentary water given in the period (24 Nov 2026): not a sale. */
+  complimentary?: { valueCents: number; items: number; customers: number };
   byProduct: Array<{ productId: string; name: string; bottlesPerCase: number; cases: number; bottles: number; cents: number; chargeUnit?: string | null }>;
   byZone: Array<{ zone: string; invoices: number; cents: number }>;
   topCustomers: Array<{ customerId: string; name: string; invoices: number; cents: number }>;
@@ -47,6 +49,7 @@ interface EndOfDay {
     byHow: Array<{ how: string; count: number; netCents: number }>;
     credits: Array<{ invoiceId: string; number: string; customer: string; against: string | null; netCents: number; totalCents: number; reason: string | null }>;
     notInvoiced: NotInvoiced;
+    complimentary?: { valueCents: number; items: Array<{ customer: string; product: string; valueCents: number }> };
     totals: { invoices: number; customers: number; invoicedNetCents: number; invoicedGrossCents: number; creditNetCents: number;
       creditGrossCents: number; netAfterCreditsCents: number; grossAfterCreditsCents: number; notInvoicedNetCents: number;
       notInvoicedGrossCents: number; totalSalesNetCents: number; totalSalesGrossCents: number; paidOnTheseCents: number; stillOwedOnTheseCents: number };
@@ -57,6 +60,8 @@ interface EndOfDay {
     byMethod: Array<{ label: string; count: number; cents: number }>;
     byWho: Array<{ label: string; count: number; cents: number }>;
     confirmedCents: number; provisionalCents: number; totalCents: number;
+    /** Settled by advertising offset (Kool FM, 24 Nov 2026): not money. */
+    offsetCents?: number;
   };
   rounds: Rounds;
   orders: {
@@ -109,6 +114,16 @@ const ageCents = (t: { currentCents: number; d30Cents: number; d60Cents: number;
 interface Pool { empties: number; full: number; withCustomers: number; lostOnRoad: number; scrapped: number }
 interface DiscountTotals { totalDiscountCents: number; discountedDocumentCount: number; averageDiscountPercent: number }
 interface PerClient { customerId: string; customerName: string; totalDiscountCents: number; discountedDocumentCount: number; averageDiscountPercent: number }
+/** The Complimentary report (24 Nov 2026); see services/complimentary.ts. */
+interface CompReport {
+  totals: { valueCents: number; costCents: number; uncosted: boolean; items: number; customers: number;
+    allowanceValueCents: number; oneOffValueCents: number; waitingOrders: number; waitingValueCents: number };
+  byCustomer: Array<{ customerId: string; customer: string; items: number; valueCents: number; costCents: number; uncosted: boolean }>;
+  byReason: Array<{ reason: string; valueCents: number; items: number }>;
+  items: Array<{ date: string; customerId: string; customer: string; orderId: string; orderNumber: string; invoiceNumber: string | null;
+    product: string; bottlesPerCase: number; cases: number; bottles: number; valueCents: number; costCents: number | null;
+    kind: string; reason: string; approvedBy: string | null }>;
+}
 interface MaterialCost {
   rawMaterialId: string; name: string; unitOfMeasure: string; quantityOnHand: number;
   blendedAverageUnitCostCents: number;
@@ -117,7 +132,7 @@ interface MaterialCost {
 
 const TABS = [
   ['sales', 'Sales'], ['eod', 'End of day'], ['transactions', 'Sales transactions'], ['margin', 'Margin'], ['rounds', 'Rounds and cash'], ['loadings', 'Truck loadings'], ['production', 'Production'], ['purchasing', 'Purchasing'],
-  ['owed', 'Money owed'], ['bottles', 'Bottles'], ['discounts', 'Discounts'], ['materials', 'Material cost'],
+  ['owed', 'Money owed'], ['bottles', 'Bottles'], ['discounts', 'Discounts'], ['complimentary', 'Complimentary'], ['materials', 'Material cost'],
 ] as const;
 
 /** One truck loading (10 Oct 2026, point 4): every loader is credited with the whole load. */
@@ -197,6 +212,8 @@ export default function Reports() {
   const [pool, setPool] = useState<Pool | null>(null);
   const [disc, setDisc] = useState<{ totals: DiscountTotals; byClient: PerClient[] } | null>(null);
   const [materials, setMaterials] = useState<MaterialCost[] | null>(null);
+  const [comp, setComp] = useState<CompReport | null>(null);
+  const [compOpen, setCompOpen] = useState<string | null>(null);
   const [txns, setTxns] = useState<Txn[] | null>(null);
   const [loadings, setLoadings] = useState<Loading[] | null>(null);
   const [production, setProduction] = useState<ProductionReport | null>(null);
@@ -224,6 +241,7 @@ export default function Reports() {
     if (tab === 'production') api.get<ProductionReport>(`/api/reports/production?${qs}${qs ? '&' : ''}by=${prodBy}`).then(setProduction).catch(fail);
     if (tab === 'purchasing') api.get<PurchasingReport>(`/api/reports/purchasing?${qs}`).then(setPurchasing).catch(fail);
     if (tab === 'discounts') api.get<{ totals: DiscountTotals; byClient: PerClient[] }>(`/api/reports/discounts?${qs}`).then(setDisc).catch(fail);
+    if (tab === 'complimentary') { setComp(null); api.get<CompReport>(`/api/reports/complimentary?${qs}`).then(setComp).catch(fail); }
   }, [tab, qs, eodDay, prodBy]);
   useEffect(() => {
     if (tab === 'owed' && !owed) api.get<Aging>('/api/reports/aging').then(setOwed).catch((e) => setError(e.message));
@@ -354,6 +372,13 @@ export default function Reports() {
         [], ['Empties at the plant', 'Full, in stock', 'Out with customers', 'Lost on the road', 'Scrapped'],
         ...(pool ? [[pool.empties, pool.full, pool.withCustomers, pool.lostOnRoad, pool.scrapped]] : []),
       ]);
+    } else if (tab === 'complimentary' && comp) {
+      downloadCsv(file('complimentary'), [
+        ['Date', 'Customer', 'Order', 'Invoice', 'Product', 'Quantity', 'Value (their price, before GCT)', 'Material cost', 'Kind', 'Reason', 'Approved by'],
+        ...comp.items.map((i) => [i.date, i.customer, i.orderNumber, i.invoiceNumber, i.product, qty(i.bottlesPerCase, i.cases, i.bottles),
+          dollars(i.valueCents), i.costCents == null ? '' : dollars(i.costCents), i.kind, i.reason, i.approvedBy]),
+        ['Total', '', '', '', '', '', dollars(comp.totals.valueCents), dollars(comp.totals.costCents), '', '', ''],
+      ]);
     } else if (tab === 'discounts' && disc) {
       downloadCsv(file('discounts'), [
         ['Customer', 'Total discount', 'Documents', 'Average %'],
@@ -452,6 +477,12 @@ export default function Reports() {
               <div className="total-line"><span>Total sales with GCT</span><span>{money(t.totalSalesGrossCents ?? t.grossAfterCreditsCents)}</span></div>
             </>
           )}
+          {sales.complimentary && sales.complimentary.items > 0 && (
+            <div className="total-line" style={{ marginTop: 10 }}>
+              <span>Complimentary water given, not a sale ({sales.complimentary.customers} customer{sales.complimentary.customers === 1 ? '' : 's'}){' '}
+                <button type="button" className="as-link small" onClick={() => setParams({ tab: 'complimentary' }, { replace: true })}>see it</button></span>
+              <span>{money(sales.complimentary.valueCents)}</span></div>
+          )}
           <p className="muted small" style={{ marginBottom: 0 }}>
             {waiting > 0 && <>Post the invoiced figure; the rest goes on the weekly or monthly invoice, dated the last day of its week or month. </>}
             Credit notes are taken off. The charts below are what was invoiced, before credit notes.{' '}
@@ -533,7 +564,8 @@ export default function Reports() {
           <div className="stat"><div className="stat-label">Total sales</div><div className="stat-value">{money(t.totalSalesNetCents)}</div>
             <div className="stat-note">{money(t.totalSalesGrossCents)} with GCT{wait.deliveries ? `; ${money(wait.netCents)} not invoiced yet` : ''}</div></div>
           <div className="stat"><div className="stat-label">Money received</div><div className="stat-value">{money(m.confirmedCents)}</div>
-            <div className="stat-note">{m.provisionalCents ? `+ ${money(m.provisionalCents)} on rounds not settled` : `${m.payments.length} payment${m.payments.length === 1 ? '' : 's'}`}</div></div>
+            <div className="stat-note">{m.provisionalCents ? `+ ${money(m.provisionalCents)} on rounds not settled` : `${m.payments.length} payment${m.payments.length === 1 ? '' : 's'}`}
+              {m.offsetCents ? ` · ${money(m.offsetCents)} by advertising offset, not money` : ''}</div></div>
           <div className="stat"><div className="stat-label">Stops delivered</div><div className="stat-value">{rt.delivered} of {rt.stops}</div>
             <div className="stat-note">{eod.rounds.rounds.length} round{eod.rounds.rounds.length === 1 ? '' : 's'} · {out} bottles out, {back} back</div></div>
           <div className="stat"><div className="stat-label">Orders taken</div><div className="stat-value">{eod.orders.taken.length}</div>
@@ -547,6 +579,10 @@ export default function Reports() {
             {eod.sales.credits.length > 0 && <div className="total-line"><span>Less {eod.sales.credits.length} credit note{eod.sales.credits.length === 1 ? '' : 's'}</span><span>−{money(t.creditNetCents)}</span></div>}
             {wait.deliveries > 0 && <div className="total-line"><span>Delivered to weekly/monthly customers, not invoiced yet ({wait.deliveries})</span><span>{money(wait.netCents)}</span></div>}
             <div className="total-line grand"><span>Total sales, before GCT</span><span>{money(t.totalSalesNetCents)}</span></div>
+            {eod.sales.complimentary && eod.sales.complimentary.items.length > 0 && (
+              <div className="total-line"><span>Complimentary water given ({eod.sales.complimentary.items.length} line{eod.sales.complimentary.items.length === 1 ? '' : 's'}), not a sale</span>
+                <span>{money(eod.sales.complimentary.valueCents)}</span></div>
+            )}
             <div className="total-line"><span>Paid so far on this day's invoices</span><span>{money(t.paidOnTheseCents)}</span></div>
             <div className="total-line"><span>Still owed on this day's invoices</span><span>{money(t.stillOwedOnTheseCents)}</span></div>
           </div>
@@ -970,6 +1006,69 @@ export default function Reports() {
     );
   };
 
+  const compTab = () => {
+    if (!comp) return <p className="muted">Loading…</p>;
+    const t = comp.totals;
+    return (
+      <>
+        <div className="stat-row">
+          <div className="stat"><div className="stat-label">Complimentary water given</div><div className="stat-value">{money(t.valueCents)}</div>
+            <div className="stat-note">at their price, before GCT · not a sale</div></div>
+          <div className="stat"><div className="stat-label">Within allowances (FOC)</div><div className="stat-value">{money(t.allowanceValueCents)}</div>
+            <div className="stat-note">One-offs and giveaways {money(t.oneOffValueCents)}</div></div>
+          <div className="stat"><div className="stat-label">Material cost</div><div className="stat-value">{money(t.costCents)}</div>
+            <div className="stat-note">{t.uncosted ? 'some products have no recipe costed' : 'from each product\'s recipe'}</div></div>
+          <div className="stat"><div className="stat-label">Customers</div><div className="stat-value">{t.customers}</div>
+            <div className="stat-note">{t.items} line{t.items === 1 ? '' : 's'}</div></div>
+        </div>
+        {t.waitingOrders > 0 && (
+          <div className="notice warn">{t.waitingOrders} order{t.waitingOrders === 1 ? '' : 's'} with complimentary water ({money(t.waitingValueCents)}) waiting for an administrator, not counted here.{' '}
+            <a href="#/decisions">Needs a decision</a></div>
+        )}
+        {comp.byReason.length > 0 && (
+          <div className="row" style={{ gap: 24, margin: '4px 0 12px' }}>
+            {comp.byReason.map((r) => <div key={r.reason}><div className="muted small">{r.reason} ({r.items})</div><strong>{money(r.valueCents)}</strong></div>)}
+          </div>
+        )}
+        <section className="panel">
+          <div className="table-scroll">
+            <table className="phone-cards">
+              <thead><tr><th>Customer</th><th className="num">Lines</th><th className="num">Value</th><th className="num">Material cost</th><th /></tr></thead>
+              <tbody>
+                {comp.byCustomer.map((c) => (
+                  <Fragment key={c.customerId}>
+                    <tr>
+                      <td data-label="Customer"><Link to={`/customers/${c.customerId}?tab=complimentary`}>{c.customer}</Link></td>
+                      <td data-label="Lines" className="num">{c.items}</td>
+                      <td data-label="Value" className="num">{money(c.valueCents)}</td>
+                      <td data-label="Material cost" className="num">{money(c.costCents)}{c.uncosted ? '*' : ''}</td>
+                      <td className="num"><button type="button" className="as-link small" onClick={() => setCompOpen(compOpen === c.customerId ? null : c.customerId)}>
+                        {compOpen === c.customerId ? 'Hide lines' : 'Show lines'}</button></td>
+                    </tr>
+                    {compOpen === c.customerId && comp.items.filter((i) => i.customerId === c.customerId).map((i, n) => (
+                      <tr key={`${c.customerId}-${n}`} className="sub-row">
+                        <td colSpan={2} className="small">{day(i.date)} · {i.orderNumber}{i.invoiceNumber ? ` · ${i.invoiceNumber}` : ''} · {qty(i.bottlesPerCase, i.cases, i.bottles)} {short(i.product)}</td>
+                        <td className="num small">{money(i.valueCents)}</td>
+                        <td colSpan={2} className="small">{i.kind}{i.reason ? `: ${i.reason}` : ''}{i.approvedBy ? ` · ${i.approvedBy}` : ''}</td>
+                      </tr>
+                    ))}
+                  </Fragment>
+                ))}
+              </tbody>
+              {comp.byCustomer.length > 0 && (
+                <tfoot><tr><td><strong>Total</strong></td><td className="num"><strong>{t.items}</strong></td><td className="num"><strong>{money(t.valueCents)}</strong></td>
+                  <td className="num"><strong>{money(t.costCents)}</strong></td><td /></tr></tfoot>
+              )}
+            </table>
+          </div>
+          {comp.byCustomer.length === 0 && <p className="muted" style={{ padding: 16, margin: 0 }}>No complimentary water went out in {range.label}.</p>}
+        </section>
+        <p className="muted small">By the day it went out. Value is what it would have cost the customer at their own price, before GCT.
+          One-offs still waiting for an administrator are charged until approved, so they are not in it.{t.uncosted ? ' * part of it has no material cost: a product with no recipe costed.' : ''}</p>
+      </>
+    );
+  };
+
   const loadingsTab = () => {
     if (!loadings) return <p className="muted">Loading…</p>;
     if (loadings.length === 0) return <div className="panel"><p className="muted" style={{ margin: 0 }}>No truck loadings recorded in {range.label}.</p></div>;
@@ -1063,7 +1162,7 @@ export default function Reports() {
 
   const body = tab === 'sales' ? salesTab() : tab === 'eod' ? eodTab() : tab === 'transactions' ? transactionsTab() : tab === 'margin' ? marginTab() : tab === 'rounds' ? roundsTab() : tab === 'loadings' ? loadingsTab() : tab === 'production' ? <ProductionTab data={production} by={prodBy} setBy={setProdBy} label={range.label} />
     : tab === 'purchasing' ? <PurchasingTab data={purchasing} label={range.label} /> : tab === 'owed' ? owedTab()
-    : tab === 'bottles' ? bottlesTab() : tab === 'discounts' ? discountsTab() : materialsTab();
+    : tab === 'bottles' ? bottlesTab() : tab === 'discounts' ? discountsTab() : tab === 'complimentary' ? compTab() : materialsTab();
 
   return (
     <>
@@ -1077,12 +1176,17 @@ export default function Reports() {
                 : tab === 'production' ? <>Production runs dated {range.label === 'all time' ? 'at any time' : `in ${range.label}`}.</>
                 : tab === 'purchasing' ? <>Purchase orders raised {range.label === 'all time' ? 'at any time' : `in ${range.label}`}, and older ones still open.</>
                 : tab === 'rounds' ? <>Rounds dated {range.label === 'all time' ? 'at any time' : `in ${range.label}`}.</>
+                : tab === 'complimentary' ? <>Complimentary water that went out {range.label === 'all time' ? 'at any time' : `in ${range.label}`}.</>
                 : <>From invoices dated {range.label === 'all time' ? 'at any time' : `in ${range.label}`}, before GCT unless it says otherwise.</>}
           </p>
         </div>
         <div className="record-actions">
           {tab === 'eod' && (
             <button className="secondary" onClick={() => { setError(null); openPdf(`/api/reports/end-of-day.pdf?day=${eodDay}`).catch((e) => setError(e.message)); }}>
+              Open PDF</button>
+          )}
+          {tab === 'complimentary' && (
+            <button className="secondary" onClick={() => { setError(null); openPdf(`/api/reports/complimentary.pdf?${qs}`).catch((e) => setError(e.message)); }}>
               Open PDF</button>
           )}
           <button className="secondary" onClick={exportTab}>Export to Excel</button>

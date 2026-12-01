@@ -215,6 +215,11 @@ export interface CustomerInput {
   serviceEmails?: boolean;
   /** A walk-in pays in full at the counter (7 Oct 2026, point 12). */
   isWalkIn?: boolean;
+  /**
+   * Added on New sale for a Giveaway (24 Nov 2026): the event, charity or
+   * person it is for. An email address is not needed.
+   */
+  forGiveaway?: boolean;
 }
 
 const WEEK = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -325,7 +330,7 @@ export async function createCustomer(
   if (!input.phone?.trim()) throw new RuleViolation('a customer needs a phone number');
   // A walk-in put on file at the counter for a receipt (New order, 11 Oct
   // 2026) may have no email address; every other customer needs one.
-  if (!input.email?.trim() && !input.isWalkIn) throw new RuleViolation('a customer needs an email address');
+  if (!input.email?.trim() && !input.isWalkIn && !input.forGiveaway) throw new RuleViolation('a customer needs an email address');
   if (input.deliveryZone) await assertZoneNotRetired(db, input.deliveryZone.trim());
 
   const cols = customerColumns(input);

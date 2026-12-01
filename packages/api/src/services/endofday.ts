@@ -20,6 +20,7 @@ import { num } from './core.ts';
 import { RuleViolation, addDays } from '@alka/shared';
 import { notYetInvoiced, roundsReport } from './reports.ts';
 import { qtyWords } from './documents.ts';
+import { complimentaryReport } from './complimentary.ts';
 
 const NET = `(i.subtotal_cents - CASE WHEN i.discount_status = 'Approved' THEN i.discount_amount_cents ELSE 0 END)`;
 const SALE = `NOT i.is_credit_note AND i.lifecycle <> 'Cancelled' AND NOT i.is_opening_balance AND i.invoice_date = $1::date`;
@@ -125,6 +126,9 @@ export async function endOfDay(db: Db, day: string) {
     return [...m.values()].sort((a, b) => b.cents - a.cents);
   };
 
+  /* Complimentary water that went out (24 Nov 2026): not a sale, shown beside it. */
+  const comp = await complimentaryReport(db, day, day);
+
   /* 3. Rounds and bottles */
   const rounds = await roundsReport(db, day, day);
 
@@ -154,6 +158,7 @@ export async function endOfDay(db: Db, day: string) {
     day, tomorrow,
     sales: {
       invoices: sales, byProduct, byHow: [...byHow.values()], credits, notInvoiced: waiting,
+      complimentary: { valueCents: comp.totals.valueCents, items: comp.items },
       totals: {
         invoices: sales.length, customers: new Set(sales.map((s) => s.customerId)).size,
         invoicedNetCents: invoicedNet, invoicedGrossCents: invoicedGross,
@@ -170,7 +175,10 @@ export async function endOfDay(db: Db, day: string) {
       payments,
       byMethod: group((p) => p.method),
       byWho: group((p) => p.takenBy),
-      confirmedCents: sum(payments.filter((p) => p.confirmed), (p) => p.amountCents),
+      // An advertising offset (Kool FM, 24 Nov 2026) settles an invoice but is
+      // not money: it is shown on its own and left out of what was collected.
+      confirmedCents: sum(payments.filter((p) => p.confirmed && p.method !== 'Advertising offset'), (p) => p.amountCents),
+      offsetCents: sum(payments.filter((p) => p.method === 'Advertising offset'), (p) => p.amountCents),
       provisionalCents: sum(payments.filter((p) => !p.confirmed), (p) => p.amountCents),
       totalCents: sum(payments, (p) => p.amountCents),
     },
@@ -278,6 +286,10 @@ export async function renderEndOfDayPdf(db: Db, day: string): Promise<{ filename
     line(`Delivered to weekly/monthly customers, not invoiced yet (${r.sales.notInvoiced.deliveries})`, cash(t.notInvoicedNetCents));
     line('Total sales for the day, before GCT', cash(t.totalSalesNetCents), true);
   }
+  if (r.sales.complimentary.items.length) {
+    line(`Complimentary water given (${r.sales.complimentary.items.length} line${r.sales.complimentary.items.length === 1 ? '' : 's'}), value before GCT - not a sale`,
+      cash(r.sales.complimentary.valueCents));
+  }
   line('Paid so far on these invoices', cash(t.paidOnTheseCents));
   line('Still owed on these invoices', cash(t.stillOwedOnTheseCents));
   y += 4;
@@ -310,6 +322,7 @@ export async function renderEndOfDayPdf(db: Db, day: string): Promise<{ filename
   const m = r.money;
   heading('2. Money collected');
   line('Received and confirmed', cash(m.confirmedCents), true);
+  if (m.offsetCents) line('Settled by advertising offset (not money)', cash(m.offsetCents));
   if (m.provisionalCents) line('Recorded on rounds, not settled yet', cash(m.provisionalCents));
   y += 4;
   if (m.payments.length) {

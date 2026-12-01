@@ -21,6 +21,7 @@
  *     touches no customer's account.
  */
 
+import { COMP_COLUMNS, COMP_JOINS, compFields } from './complimentary.ts';
 import type { Db, Queryable } from '../db/index.ts';
 import type { Actor } from './core.ts';
 import { audit, requireRole, num } from './core.ts';
@@ -623,15 +624,18 @@ async function correctHandedOver(
   if (inv && inv.lifecycle !== 'Cancelled') {
     const lines = await t.query<{
       product_id: string; cases: number; loose_bottles: number; price_per_case_cents: number; price_per_bottle_cents: number;
+      complimentary: boolean; comp_kind: string | null; comp_reason: string | null;
+      value_per_case_cents: number | null; value_per_bottle_cents: number | null;
     }>(
-      `SELECT sl.product_id, sl.cases, sl.loose_bottles, oli.price_per_case_cents, oli.price_per_bottle_cents
+      `SELECT sl.product_id, sl.cases, sl.loose_bottles, oli.price_per_case_cents, oli.price_per_bottle_cents, ${COMP_COLUMNS}
        FROM delivery_stop_lines sl JOIN order_line_items oli ON oli.id = sl.order_line_id
+       ${COMP_JOINS}
        WHERE sl.stop_id = $1 AND sl.total_bottles > 0`, [stopId]);
     const r = await editInvoiceIn(t, actor, stop.invoice_id!, {
       lines: lines.map((l) => ({
         productId: l.product_id, cases: num(l.cases), looseBottles: num(l.loose_bottles),
         pricePerCaseCents: num(l.price_per_case_cents), pricePerBottleCents: num(l.price_per_bottle_cents),
-        orderId, reference: stop.order_number,
+        orderId, reference: stop.order_number, ...compFields(l),
       })),
       reason: `What was handed over on the ${now.sheet_date} round corrected: ${reason}`,
     });

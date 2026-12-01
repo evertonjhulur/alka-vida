@@ -13,6 +13,7 @@
  */
 
 import type { Db, Queryable } from '../db/index.ts';
+import { COMP_COLUMNS, compFields } from './complimentary.ts';
 import type { Actor } from './core.ts';
 import { assertMethodAllowed, audit, num, requireRole } from './core.ts';
 import type { Cents, PaymentMethod, StopOutcome } from '@alka/shared';
@@ -451,10 +452,14 @@ async function invoiceFromDelivery(
   const lines = await t.query<{
     product_id: string; cases: number; loose_bottles: number;
     price_per_case_cents: number; price_per_bottle_cents: number;
+    complimentary: boolean; comp_kind: string | null; value_per_case_cents: number | null;
+    value_per_bottle_cents: number | null; comp_reason: string | null;
   }>(
     `SELECT sl.product_id, sl.cases, sl.loose_bottles,
-            oli.price_per_case_cents, oli.price_per_bottle_cents
+            oli.price_per_case_cents, oli.price_per_bottle_cents, ${COMP_COLUMNS}
      FROM delivery_stop_lines sl JOIN order_line_items oli ON oli.id = sl.order_line_id
+     JOIN customer_orders co ON co.id = oli.order_id
+     LEFT JOIN complimentary_allowances ca ON ca.id = oli.allowance_id
      WHERE sl.stop_id = $1 AND sl.total_bottles > 0`,
     [stopId],
   );
@@ -489,6 +494,7 @@ async function invoiceFromDelivery(
       looseBottles: num(l.loose_bottles),
       pricePerCaseCents: num(l.price_per_case_cents),
       pricePerBottleCents: num(l.price_per_bottle_cents),
+      ...compFields(l),
     })),
   });
 }
@@ -1042,6 +1048,12 @@ export async function addOrderToSheet(
       throw new RuleViolation(
         `${order.order_number} is ${order.status.toLowerCase()} and cannot be added to a route`,
       );
+    }
+
+    // Complimentary water waiting for an administrator (24 Nov 2026) is held.
+    if (await t.maybeOne(`SELECT 1 FROM order_line_items WHERE order_id = $1 AND comp_pending`, [orderId])) {
+      throw new RuleViolation(`${order.order_number} has complimentary water waiting for an administrator `
+        + 'under Needs a decision. It goes on a round once approved.');
     }
 
     // The same order sitting on two open sheets gets delivered twice and

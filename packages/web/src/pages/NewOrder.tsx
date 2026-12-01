@@ -4,6 +4,10 @@ import { api, openPdfPost, getSession, idempotencyKey } from '../lib/api';
 import { payMethods, useTakeCard } from '../lib/payments';
 import { money, day, date, todayInJamaica } from '../lib/format';
 import CustomerPicker from '../components/CustomerPicker';
+import { allowanceWords, type Allowance } from '../components/ComplimentaryPanel';
+
+/** Reasons for complimentary water outside an allowance (24 Nov 2026). */
+const COMP_REASONS = ['Samples & promotion', 'Event/sponsorship', 'Donation', 'Goodwill'] as const;
 
 /**
  * New sale, one screen (Everton, 11 Oct 2026; mockup "Alka Vida order
@@ -86,6 +90,8 @@ interface Line {
   qty: string;
   /** A price typed for this order only, in cents; null = their usual price. */
   price: number | null;
+  /** Ticked Complimentary (24 Nov 2026): from their allowance first, then a one-off. */
+  comp: boolean;
 }
 
 type Who = 'none' | 'account' | 'walkin';
@@ -203,6 +209,16 @@ export default function NewOrder() {
   const [cutoff, setCutoff] = useState('10:00');
 
   const [lines, setLines] = useState<Line[]>([]);
+  /**
+   * Complimentary water (24 Nov 2026). A Giveaway: every line complimentary,
+   * for a customer picked or added here. Allowances: free automatically.
+   */
+  const [giveaway, setGiveaway] = useState(params.get('giveaway') === '1');
+  const [compWhy, setCompWhy] = useState<string>('');
+  const [compNote, setCompNote] = useState('');
+  const [allowances, setAllowances] = useState<Allowance[]>([]);
+  const [newCust, setNewCust] = useState<{ open: boolean; name: string; phone: string; email: string; type: 'Individual' | 'Corporate' }>(
+    { open: false, name: '', phone: '', email: '', type: 'Corporate' });
   const [emptiesBack, setEmptiesBack] = useState('');
   const [discount, setDiscount] = useState('0');
   const [discountAs, setDiscountAs] = useState<'%' | '$'>('%');
@@ -273,6 +289,16 @@ export default function NewOrder() {
     api.get<Address[]>(`/api/customers/${customerId}/addresses`).then(setAddresses).catch(() => {});
   }, [who, customerId, listProducts]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Their complimentary allowance for the week or month this goes out in.
+  const compDay = past ? pastOn : outMode === 'Counter' ? today : requestedDate;
+  useEffect(() => {
+    setAllowances([]);
+    if (who !== 'account' || !customerId) return;
+    api.get<Allowance[]>(`/api/customers/${customerId}/allowances?day=${compDay}`).then(setAllowances).catch(() => {});
+  }, [who, customerId, compDay]);
+  // A giveaway: every line complimentary.
+  useEffect(() => { setLines((cur) => cur.map((l) => ({ ...l, comp: giveaway }))); }, [giveaway]);
+
   // A customer brings their GCT position, delivery days and next run day.
   useEffect(() => {
     if (!customer) { setChargeGct(true); return; }
@@ -336,7 +362,7 @@ export default function NewOrder() {
     const only = sizes.length === 1 ? sizes[0].id : '';
     if (key === null) {
       const k = nextKey++;
-      setLines((cur) => [...cur, { key: k, group, productId: only, qty: only ? '1' : '', price: null }]);
+      setLines((cur) => [...cur, { key: k, group, productId: only, qty: only ? '1' : '', price: null, comp: giveaway }]);
       focusSoon(only ? `ns-qty-${k}` : `ns-size-${k}`);
     } else {
       setLines((cur) => cur.map((l) => (l.key === key && l.group !== group
@@ -378,12 +404,46 @@ export default function NewOrder() {
   const shortfall = asksEmpties && fullFives > 0 && emptiesN !== null && !bottleOnOrder && bottleProduct
     ? Math.max(0, fullFives - emptiesN) : 0;
 
+  /*
+   * Which units of each line are complimentary (the server's rule, for the
+   * screen): their allowance for the product, then their J$ allowance, then
+   * whatever is left of a line ticked Complimentary (a one-off). Anything
+   * over an allowance on an unticked line is charged.
+   */
+  const compPlan = useMemo(() => {
+    const left = new Map(allowances.map((a) => [a.id,
+      a.basis === 'Units' ? (a.quantity ?? 0) - a.usedUnits : (a.valueCents ?? 0) - a.usedValueCents]));
+    const plan = new Map<number, { allowance: number; oneOff: number; over: number }>();
+    for (const l of lines) {
+      const p = productOf(l.productId);
+      if (!p || qtyOf(l) <= 0 || p.is_bottle_charge || !isAccount) continue;
+      let n = qtyOf(l);
+      let allowance = 0;
+      const unit = productOf(l.productId) ? (p.bottles_per_case > 0 ? Number(p.price_per_case_cents) : Number(p.price_per_bottle_cents)) : 0;
+      const ua = allowances.find((a) => a.basis === 'Units' && a.productId === l.productId);
+      if (ua) { const t = Math.min(n, Math.max(left.get(ua.id) ?? 0, 0)); allowance += t; n -= t; left.set(ua.id, (left.get(ua.id) ?? 0) - t); }
+      const va = allowances.find((a) => a.basis === 'Value');
+      if (va && n > 0 && unit > 0) {
+        const t = Math.min(n, Math.floor(Math.max(left.get(va.id) ?? 0, 0) / unit));
+        allowance += t; n -= t; left.set(va.id, (left.get(va.id) ?? 0) - t * unit);
+      }
+      const oneOff = l.comp ? n : 0;
+      plan.set(l.key, { allowance, oneOff, over: (ua || va) && !l.comp ? n : 0 });
+    }
+    return plan;
+  }, [lines, allowances, products, isAccount]); // eslint-disable-line react-hooks/exhaustive-deps
+  const freeOf = (l: Line) => { const x = compPlan.get(l.key); return x ? x.allowance + x.oneOff : 0; };
+  const oneOffUnits = [...compPlan.values()].reduce((a, x) => a + x.oneOff, 0);
+  const overUnits = [...compPlan.values()].reduce((a, x) => a + x.over, 0);
+  const compValue = lines.reduce((a, l) => { const p = productOf(l.productId); return p ? a + freeOf(l) * priceOf(p) : a; }, 0);
+
   const totals = useMemo(() => {
     const items: Array<readonly [number, number]> = [];
     for (const l of lines) {
       const p = productOf(l.productId);
       if (!p || qtyOf(l) <= 0) continue;
-      items.push([qtyOf(l), priceOf(p, l)]);
+      const charged = qtyOf(l) - freeOf(l);
+      if (charged > 0) items.push([charged, priceOf(p, l)]);
     }
     if (shortfall > 0 && bottleProduct) items.push([shortfall, priceOf(bottleProduct)]);
     const subtotal = items.reduce((a, [q, p]) => a + q * p, 0);
@@ -392,7 +452,7 @@ export default function NewOrder() {
     const discountAmount = fixed > 0 ? Math.min(fixed, subtotal) : Math.round(subtotal * (pct / 100));
     const { gct, grandTotal } = gctTotal(items, discountAmount, chargeGct);
     return { subtotal, discountAmount, gct, grandTotal, fixed, pct };
-  }, [lines, discount, discountAs, chargeGct, products, shortfall]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [lines, discount, discountAs, chargeGct, products, shortfall, compPlan]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /* ---------------- payment ---------------- */
 
@@ -447,6 +507,7 @@ export default function NewOrder() {
     const c = customers.find((x) => x.id === id);
     if (c?.is_walk_in) {
       // A walk-in already on file: their details on the receipt, paid in full.
+      setGiveaway(false);
       setWho('walkin');
       setCustomerId(c.id);
       setWalkIn({ name: c.name === 'Cash Walk-In' ? '' : c.name, phone: c.phone && c.phone !== '000' ? c.phone : '', email: c.email ?? '' });
@@ -458,6 +519,7 @@ export default function NewOrder() {
     setResult(null);
   }
   function chooseWalkIn() {
+    setGiveaway(false);
     setWho('walkin');
     setCustomerId('');
     setWalkIn({ name: '', phone: '', email: '' });
@@ -469,6 +531,23 @@ export default function NewOrder() {
     setWho('none');
     setCustomerId('');
     setAmount(null);
+  }
+  /** A giveaway for a customer added here (24 Nov 2026): put on file first. */
+  async function addGiveawayCustomer() {
+    setError(null);
+    const name = newCust.name.trim(); const phone = newCust.phone.trim();
+    if (!name || !phone) { setError('A name and a phone number are needed for the customer.'); return; }
+    setBusy(true);
+    try {
+      const made = await api.post<{ id: string }>('/api/customers', {
+        name, phone, email: newCust.email.trim(), accountType: newCust.type, forGiveaway: true,
+        notes: 'Added for a giveaway on New sale.',
+      });
+      const list = await api.get<Customer[]>('/api/customers');
+      setCustomers(list);
+      setNewCust({ open: false, name: '', phone: '', email: '', type: 'Corporate' });
+      setWho('account'); setCustomerId(made.id); setMode('Pickup'); setPayWhen('On account');
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not add the customer'); } finally { setBusy(false); }
   }
 
   /** A walk-in who gave a name and phone is put on file (or found there) for the receipt. */
@@ -493,6 +572,9 @@ export default function NewOrder() {
     setDiscount('0');
     setDiscountAs('%');
     setDiscountWhy('');
+    setGiveaway(false);
+    setCompWhy('');
+    setCompNote('');
     setNote('');
     setNoteOpen(false);
     setRepeat(false);
@@ -517,10 +599,12 @@ export default function NewOrder() {
       .filter((l) => qtyOf(l) > 0 && productOf(l.productId))
       .map((l) => {
         const cased = productOf(l.productId)!.bottles_per_case > 0;
-        const price = l.price === null ? {} : cased ? { pricePerCaseCents: l.price } : { pricePerBottleCents: l.price };
+        const free = isAccount && (l.comp || giveaway);
+        const price = l.price === null || free ? {} : cased ? { pricePerCaseCents: l.price } : { pricePerBottleCents: l.price };
+        const comp = free ? { complimentary: true } : {};
         return cased
-          ? { productId: l.productId, cases: qtyOf(l), ...price }
-          : { productId: l.productId, looseBottles: qtyOf(l), ...price };
+          ? { productId: l.productId, cases: qtyOf(l), ...price, ...comp }
+          : { productId: l.productId, looseBottles: qtyOf(l), ...price, ...comp };
       });
     const fail = (m: string) => { setError(m); setBusy(false); };
     if (payloadLines.length === 0) return fail('Add at least one product, with its size and how many.');
@@ -529,8 +613,10 @@ export default function NewOrder() {
       return fail('How many 5-gallon empties did they hand in? Put 0 if none.');
     }
     if (walkInShort) return fail(`A walk-in pays in full: ${money(totals.grandTotal)}. To take part payment, choose their customer account.`);
+    if (oneOffUnits > 0 && !compWhy) return fail('Choose why the water is complimentary.');
+    const compReason = compWhy ? [compWhy, compNote.trim()].filter(Boolean).join(': ') : null;
     const money_ = { discountPercent: totals.pct, discountFixedCents: totals.fixed, gctExempt: !chargeGct,
-      discountReason: discountWhy.trim() || null };
+      discountReason: discountWhy.trim() || null, compReason };
     const older_ = openOlder.filter((i) => older.includes(i.invoice_id))
       .map((i) => ({ invoiceId: i.invoice_id, amountCents: Number(i.balance_cents) }));
 
@@ -659,7 +745,7 @@ export default function NewOrder() {
         setResult({
           customerId, paymentIds: order.paymentIds ?? [], receiptName: `Receipt ${order.orderNumber}.pdf`,
           text: `Order ${order.orderNumber} for ${customer?.name ?? 'the customer'}, ${money(order.grandTotalCents)}`
-            + (order.needsReview ? ', waiting for approval for today.'
+            + (order.needsReview ? ', waiting under Needs a decision.'
               : outMode === 'Pickup' ? `, to collect ${day(requestedDate)}.`
                 : order.deliverySheetId ? `, on the ${zone ?? ''} round for ${day(requestedDate)}.` : '. It is not on a round yet.')
             + paidText + repeatText,
@@ -754,7 +840,48 @@ export default function NewOrder() {
                   </svg>
                   Walk-in
                 </button>
+                <button type="button" className={`secondary ns-walkin-btn${giveaway ? ' on' : ''}`} aria-pressed={giveaway}
+                        onClick={() => setGiveaway(!giveaway)}>
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+                       strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <rect x="3" y="8" width="18" height="4" rx="1" /><path d="M12 8v13M19 12v9H5v-9M7.5 8a2.5 2.5 0 1 1 4.5-1.5A2.5 2.5 0 1 1 16.5 8" />
+                  </svg>
+                  Giveaway
+                </button>
               </div>
+              {giveaway && (
+                <div className="ns-giveaway">
+                  <div className="small">
+                    <strong>Giveaway:</strong> every line is complimentary. Choose the customer it is for above, or add them so it is recorded properly.
+                    {!newCust.open && <>{' '}<button type="button" className="as-link" onClick={() => setNewCust({ ...newCust, open: true })}>+ Add a new customer</button></>}
+                  </div>
+                  {newCust.open && (
+                    <div className="row" style={{ gap: 8, marginTop: 6, alignItems: 'flex-end', flexWrap: 'wrap' }}>
+                      <div className="field" style={{ margin: 0, minWidth: 200 }}>
+                        <label htmlFor="gv-name">Name (event, organisation or person)</label>
+                        <input id="gv-name" value={newCust.name} onChange={(e) => setNewCust({ ...newCust, name: e.target.value })} />
+                      </div>
+                      <div className="field" style={{ margin: 0 }}>
+                        <label htmlFor="gv-phone">Phone</label>
+                        <input id="gv-phone" inputMode="tel" value={newCust.phone} onChange={(e) => setNewCust({ ...newCust, phone: e.target.value })} />
+                      </div>
+                      <div className="field" style={{ margin: 0 }}>
+                        <label htmlFor="gv-email">Email (optional)</label>
+                        <input id="gv-email" type="email" value={newCust.email} onChange={(e) => setNewCust({ ...newCust, email: e.target.value })} />
+                      </div>
+                      <div className="field" style={{ margin: 0 }}>
+                        <label htmlFor="gv-type">It is</label>
+                        <select id="gv-type" value={newCust.type} onChange={(e) => setNewCust({ ...newCust, type: e.target.value as 'Individual' | 'Corporate' })}>
+                          <option value="Corporate">An organisation</option>
+                          <option value="Individual">A person</option>
+                        </select>
+                      </div>
+                      <button type="button" className="go" disabled={busy} onClick={addGiveawayCustomer}>Add and continue</button>
+                      <button type="button" className="secondary" onClick={() => setNewCust({ ...newCust, open: false })}>Cancel</button>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -767,6 +894,7 @@ export default function NewOrder() {
                   <span className="chip neutral">{history?.customer.price_tier_name ?? customer.price_tier ?? 'List prices'}</span>
                   <span className="chip neutral">{onCycle ? `Invoiced ${customer.invoice_cycle!.toLowerCase()}${customer.payment_terms ? `, ${customer.payment_terms}` : ''}` : customer.payment_terms ?? 'No terms set'}</span>
                   {customer.gct_exempt && <span className="chip neutral">GCT exempt</span>}
+                  {giveaway && <span className="chip warn">Giveaway</span>}
                   {balanceChip}
                   <button type="button" className="as-link" onClick={changeWho}>Change</button>
                 </div>
@@ -887,6 +1015,11 @@ export default function NewOrder() {
             <h2 id="ns-lines-h">Products</h2>
             <span className="small muted">Product, then size.{isAccount ? ' Their prices.' : isWalkIn ? ' Walk-in prices.' : ' List prices.'}</span>
           </div>
+          {isAccount && allowances.length > 0 && (
+            <div className="notice info ns-tight small">
+              Complimentary allowance: {allowances.map(allowanceWords).join('; ')} so far. Lines within it are complimentary automatically.
+            </div>
+          )}
           <div className="ns-lg ns-lg-head" aria-hidden="true">
             <span className="ns-hide-s">#</span><span>Product</span><span>Size</span><span>Qty</span>
             <span className="num ns-hide-s">Rate</span><span className="num ns-hide-s">Amount</span><span />
@@ -922,15 +1055,31 @@ export default function NewOrder() {
                     <>
                       <input inputMode="decimal" aria-label={`Price ${p.is_charge ? perUnit(p.charge_unit) : p.bottles_per_case > 0 ? 'per case' : 'per bottle'}, line ${i + 1}`}
                              className={`price-input${l.price !== null ? ' changed' : ''}`}
+                             disabled={isAccount && (l.comp || giveaway)}
+                             title={isAccount && (l.comp || giveaway) ? 'Complimentary: their price is kept as its value' : undefined}
                              value={(priceOf(p, l) / 100).toFixed(2)}
                              onChange={(e) => setPrice(l.key, e.target.value)} />
                       {l.price !== null
                         ? <button type="button" className="as-link ns-tiny" onClick={() => setPrice(l.key, '')}>usual {money(listPriceOf(p))}</button>
                         : p.special_price ? <span className="ns-tiny ok-text">special</span> : null}
+                      {isAccount && !p.is_bottle_charge && (
+                        <label className="ns-tiny ns-comp-tick" title="Complimentary: from their allowance first, then a one-off with a reason">
+                          <input type="checkbox" checked={l.comp || giveaway} disabled={giveaway}
+                                 onChange={(e) => setLines((cur) => cur.map((x) => (x.key === l.key ? { ...x, comp: e.target.checked } : x)))} />
+                          {' '}Complimentary
+                        </label>
+                      )}
                     </>
                   ) : ''}
                 </span>
-                <span className="num ns-hide-s ns-amt">{p ? money(qtyOf(l) * priceOf(p, l)) : ''}</span>
+                <span className="num ns-hide-s ns-amt">
+                  {p ? money((qtyOf(l) - freeOf(l)) * priceOf(p, l)) : ''}
+                  {p && freeOf(l) > 0 && (
+                    <span className="ns-tiny ok-text" style={{ display: 'block' }}>
+                      {freeOf(l) === qtyOf(l) ? 'Complimentary' : `${freeOf(l)} complimentary`}
+                    </span>
+                  )}
+                </span>
                 <button type="button" className="ns-x" aria-label={`Remove line ${i + 1}`} onClick={() => removeLine(l.key)}>
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4"
                        strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
@@ -1042,6 +1191,30 @@ export default function NewOrder() {
               <input aria-label="Why the discount" placeholder="Why the discount (for the administrator)"
                      style={{ display: 'block', width: '100%', boxSizing: 'border-box', marginTop: 6 }}
                      value={discountWhy} onChange={(e) => setDiscountWhy(e.target.value)} />
+            </div>
+          )}
+          {compValue > 0 && (
+            <div className="total-line muted small"><span>Complimentary, not charged</span><span className="num">{money(compValue)}</span></div>
+          )}
+          {overUnits > 0 && (
+            <div className="notice warn small ns-tight">
+              {overUnits} over their complimentary allowance: charged at their price.
+            </div>
+          )}
+          {isAccount && (oneOffUnits > 0 || giveaway) && (
+            <div className={`notice ${isAdmin ? 'info' : 'warn'} small`} style={{ margin: '6px 0' }}>
+              {isAdmin ? 'Complimentary water outside an allowance.'
+                : outMode === 'Counter' || past
+                  ? 'Complimentary water outside an allowance goes to an administrator to review. If it is turned down, it is charged.'
+                  : 'Complimentary water outside an allowance waits for an administrator under Needs a decision. It goes out once approved.'}
+              <div className="row" style={{ gap: 6, marginTop: 6 }}>
+                <select aria-label="Why it is complimentary" value={compWhy} onChange={(e) => setCompWhy(e.target.value)}>
+                  <option value="">Why it is complimentary…</option>
+                  {COMP_REASONS.map((r) => <option key={r} value={r}>{r}</option>)}
+                </select>
+                <input aria-label="Details" placeholder="Details, e.g. Hope Gardens fun day" style={{ flex: 1, minWidth: 140 }}
+                       value={compNote} onChange={(e) => setCompNote(e.target.value)} />
+              </div>
             </div>
           )}
           <div className="total-line">

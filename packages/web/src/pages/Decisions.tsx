@@ -49,10 +49,14 @@ type Filter = 'all' | 'money' | 'accounts';
 const TYPE_LABEL: Record<string, string> = {
   Discount: 'Discount', CreditNote: 'Credit note', StopCorrection: 'Stop correction',
   SameDayOrder: 'Same-day order', PaymentChange: 'Payment change', SpecialDayOrder: 'Delivery day request',
+  Complimentary: 'Complimentary',
 };
 const TYPE_TONE: Record<string, string> = {
   Discount: 'warn', CreditNote: 'info', StopCorrection: 'neutral', SameDayOrder: 'info', PaymentChange: 'warn', SpecialDayOrder: 'info',
+  Complimentary: 'warn',
 };
+/** Complimentary water already gone (counter, recorded later): reviewed after the fact (24 Nov 2026). */
+const afterTheFact = (r: { payload: Record<string, unknown> | null }) => !!(r.payload as { afterTheFact?: boolean } | null)?.afterTheFact;
 /** An order waiting for its day: decided by date, or cancelled (15 Oct 2026). */
 const isDayRequest = (t: string) => t === 'SameDayOrder' || t === 'SpecialDayOrder';
 const METHOD_OK = (v: unknown) => String(v);
@@ -297,6 +301,13 @@ export default function Decisions({ session }: { session: Session }) {
             until it is approved; approving it applies it there (and to a standing order's runs). Not approving
             it takes it off the order.</div>
         )}
+        {r.requestType === 'Complimentary' && (afterTheFact(r) ? (
+          <div className="small">Complimentary water that has already gone (counter sale or recorded later). Approve it, or
+            charge it: the customer is billed at their price.</div>
+        ) : (
+          <div className="small">Complimentary water entered by office staff. The order is held until you decide: approve it
+            and it goes out complimentary; charge it and it goes out at their price; or cancel the order.</div>
+        ))}
         {r.requestType === 'StopCorrection' && (
           <div className="small">Change to: {describe(r.payload)}</div>
         )}
@@ -328,6 +339,11 @@ export default function Decisions({ session }: { session: Session }) {
       <div className="decision-amount">
         {r.requestType === 'StopCorrection' ? (
           <span className="muted small">figures on the stop</span>
+        ) : r.requestType === 'Complimentary' ? (
+          <>
+            <strong>{money(r.amountCents)}</strong>
+            <div className="muted small">value, before GCT</div>
+          </>
         ) : isDayRequest(r.requestType) || r.requestType === 'PaymentChange' ? (
           <strong>{money(r.amountCents)}</strong>
         ) : (
@@ -349,6 +365,22 @@ export default function Decisions({ session }: { session: Session }) {
             <button className="secondary" disabled={busy}
                     onClick={() => setDayFor(dayFor?.id === r.id ? null : { id: r.id, date: '' })}>Change the date</button>
             <button className="danger-soft" disabled={busy} onClick={() => decideDay(r, { cancel: true })}>Cancel order</button>
+          </>
+        ) : isAdmin && r.requestType === 'Complimentary' ? (
+          <>
+            <button className="approve-soft" disabled={busy} onClick={() => review(r, 'Approved')}>
+              {afterTheFact(r) ? 'Approve' : 'Approve: it goes out'}
+            </button>
+            <button className="secondary" disabled={busy} onClick={() => act(async () => {
+              await api.post(`/api/approvals/${r.id}/review`, { decision: 'Rejected' });
+              return `${r.entityLabel} is charged at ${r.customerName ?? 'the customer'}'s price${afterTheFact(r) ? '.' : ' and goes out.'}`;
+            }, 'Could not record the decision')}>Charge it instead</button>
+            {!afterTheFact(r) && (
+              <button className="danger-soft" disabled={busy} onClick={() => act(async () => {
+                await api.post(`/api/approvals/${r.id}/review`, { decision: 'Rejected', cancel: true });
+                return `${r.entityLabel} cancelled.`;
+              }, 'Could not record the decision')}>Cancel order</button>
+            )}
           </>
         ) : isAdmin ? (
           <>

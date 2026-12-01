@@ -1,3 +1,4 @@
+import ComplimentaryPanel from '../components/ComplimentaryPanel';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { api, openPdfPost, type Session } from '../lib/api';
@@ -149,7 +150,7 @@ function txDue(t: Tx): string | null {
   if (t.kind !== 'invoice' || t.openCents <= 0 || !t.invoice?.due_date) return null;
   return invoiceState(t.invoice) === 'Overdue' ? `was due ${when(t.invoice.due_date)}` : `due ${when(t.invoice.due_date)}`;
 }
-const METHODS = ['Cash', 'Cheque', 'Bank Transfer', 'Card', 'Other'] as const;
+const METHODS = ['Cash', 'Cheque', 'Bank Transfer', 'Card', 'Other', 'Advertising offset'] as const;
 const PATTERN_WORDS: Record<Schedule['pattern'], string> = {
   Weekly: 'every week', Biweekly: 'every 2 weeks', Monthly: 'every month',
 };
@@ -160,6 +161,7 @@ const TABS = [
   ['orders', 'Orders'],
   ['standing', 'Standing orders'],
   ['bottles', 'Bottles'],
+  ['complimentary', 'Complimentary'],
   ['details', 'Details'],
 ] as const;
 /** Links made before 12 Oct 2026 open the tab that replaced them. */
@@ -1439,6 +1441,10 @@ export default function CustomerRecord({ session }: { session: Session }) {
                          held={bottles?.closingHolding ?? 0} version={bottleVersion}
                          onChanged={() => api.get<Bottles>(`/api/customers/${customerId}/bottles`).then(setBottles).catch(() => undefined)} />
         </div>
+      )}
+
+      {tab === 'complimentary' && (
+        <ComplimentaryPanel customerId={c.id} customerName={c.name} isAdmin={session.role === 'admin'} />
       )}
 
       {tab === 'details' && (

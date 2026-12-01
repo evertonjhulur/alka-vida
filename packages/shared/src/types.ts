@@ -25,7 +25,7 @@ export const STOP_OUTCOMES = [
 ] as const;
 export type StopOutcome = (typeof STOP_OUTCOMES)[number];
 
-export const PAYMENT_METHODS = ['Cash', 'Card', 'Bank Transfer', 'Cheque', 'Other'] as const;
+export const PAYMENT_METHODS = ['Cash', 'Card', 'Bank Transfer', 'Cheque', 'Other', 'Advertising offset'] as const;
 export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
 
 export const PAYMENT_STATUSES = ['Provisional', 'Confirmed'] as const;

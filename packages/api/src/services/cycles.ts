@@ -22,6 +22,7 @@
  * invoice), and raising sets that link in the same transaction.
  */
 
+import { COMP_COLUMNS, COMP_JOINS, compFields } from './complimentary.ts';
 import type { Db, Queryable } from '../db/index.ts';
 import type { Actor } from './core.ts';
 import { audit, businessToday, num, requireRole, termsDays } from './core.ts';
@@ -42,6 +43,8 @@ export interface PendingDelivery {
   discountFixedCents: number;
   /** The order's discount is still waiting for an administrator (19 Nov 2026). */
   discountPending: boolean;
+  /** Complimentary water on it is waiting for an administrator (24 Nov 2026). */
+  compPending: boolean;
   gctExempt: boolean;
   lines: Array<InvoiceLineInput & { productName: string; lineTotal: number; bottlesPerCase: number }>;
   subtotalCents: number;
@@ -54,7 +57,8 @@ export async function pendingDeliveries(
   const stops = await t.query<Record<string, unknown>>(
     `SELECT s.id AS stop_id, s.customer_id, c.name AS customer_name, c.invoice_cycle,
             o.id AS order_id, o.order_number, ds.delivery_date::text AS date,
-            o.discount_percent, o.discount_fixed_cents, o.gct_exempt, o.discount_status
+            o.discount_percent, o.discount_fixed_cents, o.gct_exempt, o.discount_status,
+            EXISTS (SELECT 1 FROM order_line_items x WHERE x.order_id = o.id AND x.comp_pending) AS comp_pending
      FROM delivery_stops s
      JOIN delivery_sheets ds ON ds.id = s.delivery_sheet_id
      JOIN customers c ON c.id = s.customer_id
@@ -68,7 +72,8 @@ export async function pendingDeliveries(
     `SELECT NULL AS stop_id, o.customer_id, c.name AS customer_name, c.invoice_cycle,
             o.id AS order_id, o.order_number,
             COALESCE(o.fulfilled_on, o.requested_delivery_date, o.order_date)::text AS date,
-            o.discount_percent, o.discount_fixed_cents, o.gct_exempt, o.discount_status
+            o.discount_percent, o.discount_fixed_cents, o.gct_exempt, o.discount_status,
+            EXISTS (SELECT 1 FROM order_line_items x WHERE x.order_id = o.id AND x.comp_pending) AS comp_pending
      FROM customer_orders o
      JOIN customers c ON c.id = o.customer_id
      -- A delivery recorded after the day (no round, 23 Oct 2026) waits like a collection.
@@ -84,9 +89,10 @@ export async function pendingDeliveries(
     const lines = r.stop_id
       ? await t.query<Record<string, unknown>>(
           `SELECT sl.product_id, p.name, p.bottles_per_case, sl.cases, sl.loose_bottles,
-                  oli.price_per_case_cents, oli.price_per_bottle_cents
+                  oli.price_per_case_cents, oli.price_per_bottle_cents, ${COMP_COLUMNS}
            FROM delivery_stop_lines sl
            JOIN order_line_items oli ON oli.id = sl.order_line_id
+           ${COMP_JOINS}
            JOIN products p ON p.id = sl.product_id
            WHERE sl.stop_id = $1 AND sl.total_bottles > 0
            ORDER BY p.name`, [r.stop_id],
@@ -94,8 +100,8 @@ export async function pendingDeliveries(
       : await t.query<Record<string, unknown>>(
           `SELECT oli.product_id, p.name, p.bottles_per_case,
                   oli.delivered_cases AS cases, oli.delivered_loose AS loose_bottles,
-                  oli.price_per_case_cents, oli.price_per_bottle_cents
-           FROM order_line_items oli JOIN products p ON p.id = oli.product_id
+                  oli.price_per_case_cents, oli.price_per_bottle_cents, ${COMP_COLUMNS}
+           FROM order_line_items oli ${COMP_JOINS} JOIN products p ON p.id = oli.product_id
            WHERE oli.order_id = $1 AND oli.delivered_total > 0
            ORDER BY p.name`, [r.order_id],
         );
@@ -118,6 +124,7 @@ export async function pendingDeliveries(
         deliveredOn: r.date as string,
         orderId: r.order_id as string,
         reference: r.order_number as string,
+        ...compFields(l as never),
       };
     });
     out.push({
@@ -132,6 +139,7 @@ export async function pendingDeliveries(
       discountPercent: num(r.discount_percent),
       discountFixedCents: num(r.discount_fixed_cents),
       discountPending: r.discount_status === 'Pending',
+      compPending: !!r.comp_pending,
       gctExempt: !!r.gct_exempt,
       lines: priced,
       subtotalCents: priced.reduce((a, l) => a + l.lineTotal, 0),
@@ -183,6 +191,8 @@ export async function raiseCycleInvoices(
   // Group: customer -> period key -> deliveries.
   const groups = new Map<string, { from: string; to: string; items: PendingDelivery[]; cycle: string | null }>();
   for (const p of pending) {
+    // Complimentary water waiting for an administrator: it waits too.
+    if (p.compPending) continue;
     let from: string; let to: string; let cycle: string | null;
     if (mode === 'now' || p.cycle === 'PerDelivery') {
       from = p.date; to = today; cycle = p.cycle === 'PerDelivery' ? null : p.cycle;

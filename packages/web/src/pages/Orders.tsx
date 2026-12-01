@@ -28,6 +28,9 @@ interface Order {
   discount_fixed_cents?: number; gct_exempt?: boolean;
   /** Approved, or waiting for an administrator (19 Nov 2026). */
   discount_status?: 'Approved' | 'Pending' | 'Rejected';
+  comp_waiting?: boolean;
+  has_complimentary?: boolean;
+  comp_reason?: string | null;
   is_recurring: boolean; recurrence_pattern: string | null; parent_recurring_id: string | null;
   customer_zone: string | null; today: string; lines_summary: string | null;
   stop_id: string | null; stop_outcome: string | null; sheet_id: string | null;
@@ -61,13 +64,14 @@ function noRoundWhy(o: Order): string | null {
 interface Addr { id: string; label: string; address_line1: string | null; is_delivery: boolean }
 interface Product {
   id: string; product_id?: string; name: string; bottles_per_case: number;
-  price_per_case_cents: number; price_per_bottle_cents: number;
+  price_per_case_cents: number; price_per_bottle_cents: number; is_bottle_charge?: boolean;
   is_charge?: boolean; charge_unit?: string | null;
 }
 interface OrderLine {
   id: string; product_id: string; product_name: string;
   bottles_per_case: number; cases: number; loose_bottles: number;
   price_per_case_cents: number; price_per_bottle_cents: number;
+  complimentary?: boolean; comp_pending?: boolean;
 }
 
 /**
@@ -191,7 +195,9 @@ export default function Orders() {
   const [editing, setEditing] = useState<Order | null>(null);
   const [products, setProducts] = useState<Product[]>([]);
   /** price: the unit price in dollars as typed, '' = their usual price. */
-  const [lines, setLines] = useState<Array<{ productId: string; qty: string; price: string }>>([]);
+  const [lines, setLines] = useState<Array<{ productId: string; qty: string; price: string; comp?: boolean }>>([]);
+  /** Why the complimentary water (24 Nov 2026); kept from the order unless changed. */
+  const [compWhy, setCompWhy] = useState('');
   const [reqDate, setReqDate] = useState('');
   const [discount, setDiscount] = useState('0');
   const [discountAs, setDiscountAs] = useState<'%' | '$'>('%');
@@ -249,12 +255,15 @@ export default function Orders() {
       // an order), shown so it can be seen and changed.
       setLines(detail.lines.map((l) => {
         const cased = Number(l.bottles_per_case) > 0;
+        const comp = !!(l.complimentary || l.comp_pending);
         return {
           productId: l.product_id,
           qty: String(cased ? l.cases : l.loose_bottles),
-          price: (Number(cased ? l.price_per_case_cents : l.price_per_bottle_cents) / 100).toFixed(2),
+          price: comp ? '' : (Number(cased ? l.price_per_case_cents : l.price_per_bottle_cents) / 100).toFixed(2),
+          comp,
         };
       }));
+      setCompWhy((detail as { comp_reason?: string | null }).comp_reason ?? '');
       setReqDate(o.requested_delivery_date?.slice(0, 10) ?? '');
       const fixed = Number(o.discount_fixed_cents) || 0;
       setDiscountAs(fixed > 0 ? '$' : '%');
@@ -281,7 +290,8 @@ export default function Orders() {
   };
 
   const totals = (() => {
-    const items = lines.map((l) => [Math.max(Math.round(Number(l.qty) || 0), 0), unitOf(l)] as const);
+    // Complimentary lines are at nothing; the server works allowances out again.
+    const items = lines.map((l) => [Math.max(Math.round(Number(l.qty) || 0), 0), l.comp ? 0 : unitOf(l)] as const);
     const subtotal = items.reduce((a, [q, p]) => a + q * p, 0);
     const fixed = discountAs === '$' ? Math.max(0, Math.round((Number(discount) || 0) * 100)) : 0;
     const pct = discountAs === '%' ? Math.min(Math.max(Number(discount) || 0, 0), 100) : 0;
@@ -305,6 +315,11 @@ export default function Orders() {
           const p = productOf(l.productId)!;
           const qty = Math.round(Number(l.qty));
           const unit = unitOf(l);
+          if (l.comp) {
+            return Number(p.bottles_per_case) > 0
+              ? { productId: l.productId, cases: qty, complimentary: true }
+              : { productId: l.productId, looseBottles: qty, complimentary: true };
+          }
           return Number(p.bottles_per_case) > 0
             ? { productId: l.productId, cases: qty, pricePerCaseCents: unit }
             : { productId: l.productId, looseBottles: qty, pricePerBottleCents: unit };
@@ -320,6 +335,7 @@ export default function Orders() {
         customerPo: poEdit,
         ...(canSwitch ? { deliveryMode: modeEdit } : {}),
         ...((canSwitch ? modeEdit : editing.delivery_mode) === 'Delivery' ? { addressId: addrEdit || null } : {}),
+        compReason: compWhy.trim() || null,
       });
       const moved = reqDate && reqDate !== (editing.requested_delivery_date ?? '').slice(0, 10);
       const switched = canSwitch && modeEdit !== editing.delivery_mode;
@@ -816,7 +832,7 @@ export default function Orders() {
                 {lines.map((l, i) => {
                   const p = productOf(l.productId);
                   const qty = Math.max(Math.round(Number(l.qty) || 0), 0);
-                  const lineTotal = !p ? 0 : qty * unitOf(l);
+                  const lineTotal = !p || l.comp ? 0 : qty * unitOf(l);
                   return (
                     <tr key={i}>
                       <td>
@@ -844,7 +860,14 @@ export default function Orders() {
                         ) : <span className="muted small">—</span>}
                       </td>
                       <td className="num">
-                        {p && (
+                        {p && !p.is_bottle_charge && (
+                          <label className="small" style={{ display: 'block', whiteSpace: 'nowrap' }}>
+                            <input type="checkbox" checked={!!l.comp}
+                                   onChange={(e) => setLines(lines.map((x, j) => (j === i ? { ...x, comp: e.target.checked } : x)))} />
+                            {' '}Complimentary
+                          </label>
+                        )}
+                        {p && !l.comp && (
                           <>
                             <input type="number" min="0" step="0.01" className="price-input"
                                    aria-label={`Unit price of ${p.name}`}
@@ -855,7 +878,7 @@ export default function Orders() {
                           </>
                         )}
                       </td>
-                      <td className="num">{money(lineTotal)}</td>
+                      <td className="num">{l.comp ? <span className="ok-text small">Complimentary</span> : money(lineTotal)}</td>
                       <td className="num">
                         {lines.length > 1 && (
                           <button type="button" className="danger-soft"
@@ -876,6 +899,15 @@ export default function Orders() {
                 Add line
               </button>
             </div>
+            {lines.some((l) => l.comp) && (
+              <div className="field" style={{ marginTop: 10, maxWidth: 520 }}>
+                <label htmlFor="ed-comp">Why it is complimentary (outside an allowance)</label>
+                <input id="ed-comp" value={compWhy} placeholder="e.g. Goodwill: late delivery last week"
+                       onChange={(e) => setCompWhy(e.target.value)} />
+                <div className="muted small">Lines ticked Complimentary come out of their allowance first.
+                  {!isAdmin && ' Anything beyond it, or more than an administrator already approved, waits for an administrator before it goes out.'}</div>
+              </div>
+            )}
 
             <div style={{ maxWidth: 320, marginLeft: 'auto', marginTop: 12 }}>
               <div className="total-line"><span>Subtotal</span><span>{money(totals.subtotal)}</span></div>
@@ -1044,6 +1076,8 @@ export default function Orders() {
                     </td>
                     <td data-label="Total" className="num">{money(Number(o.grand_total_cents))}
                       {o.discount_status === 'Pending' && <div><span className="chip warn" title="The discount is waiting for an administrator">discount waiting</span></div>}
+                      {o.comp_waiting && <div><span className="chip warn" title="Complimentary water waiting for an administrator: held until decided">complimentary waiting</span></div>}
+                      {!o.comp_waiting && o.has_complimentary && <div><span className="chip ok" title={o.comp_reason ?? 'Complimentary water'}>complimentary</span></div>}
                     </td>
                     <td className="num order-actions">
                       {pending ? (

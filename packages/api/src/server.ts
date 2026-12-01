@@ -39,6 +39,8 @@ import * as customers from './services/customers.ts';
 import * as approvals from './services/approvals.ts';
 import * as inventory from './services/inventory.ts';
 import * as reports from './services/reports.ts';
+import * as complimentary from './services/complimentary.ts';
+import { renderComplimentaryPdf } from './services/complimentarypdf.ts';
 import * as quotations from './services/quotations.ts';
 import * as catalog from './services/catalog.ts';
 import * as audits from './services/audits.ts';
@@ -1949,6 +1951,39 @@ export async function buildServer(db: Db) {
     });
   });
   app.get('/api/audit-log/filters', { preHandler: allow('admin') }, async (req) => auditlog.auditLogFilters(db, actorOf(req)));
+
+  /* ---------------- complimentary water (24 Nov 2026) ---------------- */
+
+  app.get('/api/customers/:id/allowances', { preHandler: allow('admin', 'user') },
+    async (req) => complimentary.listAllowances(db, (req.params as { id: string }).id,
+      (req.query as { day?: string }).day ?? null));
+  app.post('/api/customers/:id/allowances', { preHandler: allow('admin') },
+    async (req) => complimentary.saveAllowance(db, actorOf(req), (req.params as { id: string }).id, req.body as never));
+  app.put('/api/customers/:id/allowances/:allowanceId', { preHandler: allow('admin') },
+    async (req) => {
+      const p = req.params as { id: string; allowanceId: string };
+      return complimentary.saveAllowance(db, actorOf(req), p.id, req.body as never, p.allowanceId);
+    });
+  app.delete('/api/customers/:id/allowances/:allowanceId', { preHandler: allow('admin') },
+    async (req) => {
+      const p = req.params as { id: string; allowanceId: string };
+      await complimentary.removeAllowance(db, actorOf(req), p.id, p.allowanceId);
+      return { ok: true };
+    });
+  app.get('/api/reports/complimentary', { preHandler: allow('admin', 'user') },
+    async (req) => {
+      const q = req.query as { from?: string; to?: string; customerId?: string };
+      return complimentary.complimentaryReport(db, q.from || null, q.to || null, q.customerId || null);
+    });
+  app.get('/api/reports/complimentary.pdf', { preHandler: allow('admin', 'user') },
+    async (req, reply) => {
+      const q = req.query as { from?: string; to?: string; customerId?: string };
+      const doc = await renderComplimentaryPdf(db, q.from || null, q.to || null, q.customerId || null);
+      return reply
+        .header('content-type', 'application/pdf')
+        .header('content-disposition', `inline; filename="${doc.filename}"`)
+        .send(doc.pdf);
+    });
 
   /* ---------------- reports ---------------- */
 

@@ -3746,3 +3746,87 @@ QuickBooks line but not add one or renumber one, so this tool does it.
   in the audit log; the customer gets one summary entry.
 - **Tests:** `api/test/openingreplace.test.ts` (the Rubis case, part-paid
   15675, refusals), `web/test/qbopeninvoices.test.ts`. All 764 pass.
+
+## Complimentary water; Kool FM advertising offset (24 Nov 2026)
+
+Everton: FOC customers have weekly/monthly limits set on their accounts; office
+staff may give complimentary water with admin approval; it must show in reports
+like discounts, itemized per customer, Excel and PDF. Over the allowance is
+charged automatically with an alert; unused allowance lapses (calendar week
+Mon-Sun or month); allowance in units (mainly) or J$ value. Giveaways create a
+customer. The tag is "Complimentary", not "Free". One-offs from office staff are
+held before they go out. Kool FM (water for airtime): terms vague, no tracking -
+invoiced normally, settled by a non-cash "Advertising offset" payment.
+Design and rulings: project doc claude/complimentary-water-and-kool-fm-nov-2026.md.
+
+Model (migration 045_complimentary.sql):
+- complimentary_allowances (customer, basis Units|Value, product, quantity or
+  value_cents, period Week|Month, reason, active). One per product + one J$ per
+  customer. Admin only (saveAllowance / removeAllowance; remove = inactive).
+- order_line_items: complimentary (free, priced 0), comp_pending (asked by office
+  staff, priced in full until decided), comp_kind Allowance|OneOff,
+  allowance_id, value_per_case/bottle_cents (their price = what it is worth).
+  customer_orders.comp_reason. invoice_line_items carry complimentary,
+  comp_kind, comp_reason, value_*.
+- approval_requests type 'Complimentary' (payload.afterTheFact).
+- payments.method adds 'Advertising offset' (shared PAYMENT_METHODS too).
+
+services/complimentary.ts:
+- applyComplimentary(t, actor, customerId, day, resolvedLines, {excludeOrderId,
+  approvedOneOff}) splits each line: product allowance, then J$ allowance (whole
+  units), then a line asked Complimentary (OrderLineInput.complimentary) is a
+  one-off (admin: free; office: pending, except up to what an admin already
+  approved on that order); rest charged + warning when an allowance ran out.
+  Bottle charge never complimentary. Usage = complimentary lines with that
+  allowance_id on non-cancelled orders dated COALESCE(requested_delivery_date,
+  order_date) in the period.
+- createOrder: one-off needs compReason ("say why..."); pending -> needs_review,
+  NOT placed on a round, request raised. afterTheFact (counterSale,
+  recordPastDelivery) -> office one-off is free at once, reviewed after.
+- editOrder re-applies (excluding itself); newly pending takes the stop off an
+  unstarted round; no longer pending -> back on its round.
+- decideComplimentary (from reviewApproval): held -> Approved: lines free, put
+  on round; Rejected: charged and goes out, or {cancel:true} cancels.
+  afterTheFact -> Rejected: lines re-priced at value, invoices re-priced via
+  editInvoiceIn (credit note if already paid).
+- Held orders refused by addOrderToSheet and collectOrder; cycle invoices skip
+  orders with comp_pending; decideSameDayOrder keeps it held if comp pending.
+- Invoice lines get the flags via COMP_COLUMNS/COMP_JOINS/compFields in
+  delivery.invoiceFromDelivery, counter.invoiceAndTakePayment,
+  cycles.pendingDeliveries, settlement stop correction; editInvoiceIn keeps
+  them; priceLines forces a complimentary line to 0.
+- complimentaryReport(db, from, to, customerId?): by the day it went out
+  (round stops + pickup/counter/recorded-late orders), value, material cost
+  (recipe, as Margin), kind/reason, approved by; byCustomer, byReason, waiting.
+  complimentarypdf.ts renders it. Sales report and End of day show a
+  complimentary line (not a sale). End of day leaves Advertising offset out of
+  money received (money.offsetCents shown on its own).
+- Routes: GET/POST /api/customers/:id/allowances, PUT/DELETE .../:allowanceId,
+  GET /api/reports/complimentary(.pdf)?from&to&customerId.
+- customers.createCustomer: forGiveaway = no email needed.
+- cleanup.ts empties complimentary_allowances; auditwords has sentences.
+
+Screens:
+- Customer page: new Complimentary tab (components/ComplimentaryPanel.tsx):
+  allowances with "6 of 10 this week", add/change/remove (admin), and what they
+  have had, Export to Excel + PDF.
+- New sale: Giveaway button beside Walk-in (pick or "+ Add a new customer":
+  name, phone, email optional, person/organisation); every line complimentary.
+  Per-line "Complimentary" tick for an account customer; allowance notice; the
+  totals preview applies allowances; reason drop-down (Samples & promotion,
+  Event/sponsorship, Donation, Goodwill) + details. compReason = "Reason: details".
+- Orders: edit panel has the tick + reason; list chips "complimentary waiting" /
+  "complimentary".
+- Needs a decision: Complimentary - "Approve: it goes out", "Charge it instead",
+  "Cancel order" (after the fact: Approve / Charge it instead).
+- Reports: Complimentary tab (stats, by reason, by customer with lines, Open PDF,
+  Export to Excel); Sales and End of day lines.
+- Payments / customer page / invoice / payment menu: "Advertising offset".
+- Invoice screen and PDF: complimentary lines at J$0, "Complimentary (value...)".
+- Copied into his folder 1 Dec 2026, merged onto the 1 Dec checkpoint (charges,
+  several rounds, reminders, portal invites); migration stays 045 (the number
+  was kept free for it). Tests after the merge: API 772, shared 80, web 19.
+- Tests: complimentary.test.ts (15). Walked on a
+  local copy with Chrome (allowance, office one-off held then approved,
+  giveaway with a new customer at the counter, report, PDFs).
+- Past FOC orders (100% discounts) are left as they were.

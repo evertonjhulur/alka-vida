@@ -1410,6 +1410,11 @@ button.pop-item.pop-button.pop-danger { color: var(--bad); }
 .ns-who-row .combo { flex: 1 1 auto; max-width: none; }
 .ns-who-row .combo input { height: 38px; font-size: 14px; }
 .ns-walkin-btn { display: inline-flex; align-items: center; gap: 6px; height: 38px; white-space: nowrap; }
+.ns-walkin-btn.on { border-color: var(--brand, #0E76BC); box-shadow: inset 0 0 0 1px var(--brand, #0E76BC); }
+/* Complimentary water (24 Nov 2026) */
+.ns-giveaway { margin-top: 8px; padding: 8px 10px; border-radius: 8px; background: var(--warn-bg, #fff7e6); }
+.ns-comp-tick { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; cursor: pointer; margin-top: 2px; }
+.ns-rate .ns-comp-tick input, .ns-comp-tick input { margin: 0; width: auto; height: auto; padding: 0; }
 .ns-chosen { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-height: 38px; }
 .ns-name { font-size: 15px; font-weight: 700; color: var(--ink); text-decoration: none; }
 .ns-name:hover { text-decoration: underline; }

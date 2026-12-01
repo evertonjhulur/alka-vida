@@ -11,6 +11,7 @@ import type { Cents } from '@alka/shared';
 import { num } from './core.ts';
 import { poolFigures } from './bottles.ts';
 import { pendingDeliveries } from './cycles.ts';
+import { complimentaryReport } from './complimentary.ts';
 
 export interface DiscountTotals {
   from: string | null;
@@ -375,11 +376,14 @@ export async function salesReport(db: Db, from?: string | null, to?: string | nu
   );
 
   const waiting = await notYetInvoiced(db, from, to);
+  // Complimentary water (24 Nov 2026): not a sale, shown beside sales.
+  const comp = await complimentaryReport(db, from, to);
 
   return {
     from: from ?? null,
     to: to ?? null,
     notInvoiced: waiting,
+    complimentary: { valueCents: comp.totals.valueCents, items: comp.totals.items, customers: comp.totals.customers },
     totals: {
       netCents: num(totals.net), grossCents: num(totals.gross), invoices: num(totals.invoices),
       customers: num(totals.customers), newCustomers: from ? num(totals.new_customers) : null,

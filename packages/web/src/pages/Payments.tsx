@@ -38,7 +38,7 @@ interface Unapplied {
 }
 
 const METHODS: Array<[string, string]> = [
-  ['Bank Transfer', 'Bank transfer'], ['Cheque', 'Cheque'], ['Card', 'Card'], ['Cash', 'Cash'], ['Other', 'Other'],
+  ['Bank Transfer', 'Bank transfer'], ['Cheque', 'Cheque'], ['Card', 'Card'], ['Cash', 'Cash'], ['Other', 'Other'], ['Advertising offset', 'Advertising offset (Kool FM airtime)'],
 ];
 
 const bal = (i: Invoice) => Number(i.balance_cents);

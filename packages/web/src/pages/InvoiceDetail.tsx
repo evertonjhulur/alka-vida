@@ -22,6 +22,9 @@ interface Line {
   price_per_case_cents: number; price_per_bottle_cents: number;
   delivered_on?: string | null; reference?: string | null; order_id?: string | null;
   is_charge?: boolean; charge_unit?: string | null;
+  /** Complimentary water (24 Nov 2026): at nothing; value = what it would have cost. */
+  complimentary?: boolean; comp_kind?: string | null; comp_reason?: string | null;
+  value_per_case_cents?: number | null; value_per_bottle_cents?: number | null;
 }
 interface Priced {
   product_id: string; name: string; bottles_per_case: number;
@@ -35,6 +38,9 @@ interface EditRow {
   unit?: string | null; isCharge?: boolean;
   perCase: number; perBottle: number;
   orderId: string | null; deliveredOn: string | null; reference: string | null;
+  /** Kept as it was on a complimentary line (24 Nov 2026). */
+  comp?: { complimentary: true; compKind: string | null; compReason: string | null;
+    valuePerCaseCents: number | null; valuePerBottleCents: number | null };
 }
 interface Payment {
   id: string; amount_cents: number; payment_date: string; method: string;
@@ -88,7 +94,7 @@ interface Invoice {
 
 type Panel = 'pay' | 'edit' | 'discount' | 'credit' | 'void' | null;
 
-const METHODS = ['Cash', 'Card', 'Bank Transfer', 'Cheque', 'Other'] as const;
+const METHODS = ['Cash', 'Card', 'Bank Transfer', 'Cheque', 'Other', 'Advertising offset'] as const;
 
 const qtyText = (l: Line) => (l.is_charge ? unitCount(Number(l.loose_bottles), l.charge_unit)
   : Number(l.bottles_per_case) > 0
@@ -177,6 +183,10 @@ export default function InvoiceDetail({ session }: { session: Session }) {
             price: (unitPrice(l) / 100).toFixed(2),
             perCase: Number(l.price_per_case_cents), perBottle: Number(l.price_per_bottle_cents),
             orderId: l.order_id ?? null, deliveredOn: l.delivered_on ? date(l.delivered_on) : null, reference: l.reference ?? null,
+            ...(l.complimentary ? { comp: {
+              complimentary: true, compKind: l.comp_kind ?? null, compReason: l.comp_reason ?? null,
+              valuePerCaseCents: l.value_per_case_cents ?? null, valuePerBottleCents: l.value_per_bottle_cents ?? null,
+            } } : {}),
           };
         }),
       });
@@ -264,6 +274,7 @@ export default function InvoiceDetail({ session }: { session: Session }) {
       pricePerCaseCents: r.bpc > 0 ? unit : r.perCase,
       pricePerBottleCents: r.bpc > 0 ? r.perBottle : unit,
       orderId: r.orderId, deliveredOn: r.deliveredOn, reference: r.reference,
+      ...(r.comp ?? {}),
     };
   };
   const saveEdit = () => act(async () => {
@@ -762,7 +773,10 @@ export default function InvoiceDetail({ session }: { session: Session }) {
                     )}
                     <td>{l.product_name}</td>
                     <td>{qtyText(l)}</td>
-                    <td className="num">{money(unitPrice(l))}</td>
+                    <td className="num">{l.complimentary
+                      ? <span title={l.comp_reason ?? undefined}><span className="chip ok">Complimentary</span>
+                          <div className="muted small">value {money(Number(Number(l.bottles_per_case) > 0 ? l.value_per_case_cents : l.value_per_bottle_cents) || 0)}</div></span>
+                      : money(unitPrice(l))}</td>
                     <td className="num">{money(Number(l.line_total_cents))}</td>
                   </tr>
                 ))}

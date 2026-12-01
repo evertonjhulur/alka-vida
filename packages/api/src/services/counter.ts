@@ -10,6 +10,7 @@
  * be issued - including for a cash walk-in.
  */
 
+import { COMP_COLUMNS, COMP_JOINS, compFields, previewComplimentary } from './complimentary.ts';
 import type { Db, Queryable } from '../db/index.ts';
 import type { Actor } from './core.ts';
 import { assertMethodAllowed, audit, businessToday, getSetting, requireRole, withIdempotency, num } from './core.ts';
@@ -87,6 +88,8 @@ export interface CounterSaleInput {
   discountFixedCents?: Cents;
   /** Why the discount, for the administrator who approves it (19 Nov 2026). */
   discountReason?: string | null;
+  /** Why the complimentary water, when a line is ticked Complimentary (24 Nov 2026). */
+  compReason?: string | null;
   gctExempt?: boolean | null;
   /**
    * What is paid now. A walk-in must pay in full (left out, it is taken as
@@ -125,7 +128,7 @@ export async function counterSale(
     : Math.max(0, Math.round(Number(input.emptiesReturned) || 0));
   const lines = await withBottleShortfall(db, input.lines ?? [], empties);
   const fixed = Math.max(0, Math.round(Number(input.discountFixedCents) || 0));
-  const priced = await resolveLines(db, customerId, lines);
+  const priced = await previewComplimentary(db, actor, customerId, businessToday(), await resolveLines(db, customerId, lines));
   const cust = await db.one<{ gct_exempt: boolean }>(`SELECT gct_exempt FROM customers WHERE id = $1`, [customerId]);
   const total = computeTotals(priced, fixed > 0 ? 0 : (input.discountPercent ?? 0),
     !(input.gctExempt ?? cust.gct_exempt), fixed).grandTotal;
@@ -149,8 +152,10 @@ export async function counterSale(
     discountPercent: input.discountPercent ?? 0,
     discountFixedCents: input.discountFixedCents ?? 0,
     discountReason: input.discountReason ?? null,
+    compReason: input.compReason ?? null,
+    afterTheFact: true,
     gctExempt: input.gctExempt ?? null,
-    paymentMethod: input.method === 'Cheque' || input.method === 'Other'
+    paymentMethod: input.method === 'Cheque' || input.method === 'Other' || input.method === 'Advertising offset'
       ? null : (input.method ?? 'Cash'),
     notes: input.notes ?? 'Counter sale',
   });
@@ -220,10 +225,12 @@ async function invoiceAndTakePayment(
   const lines = await t.query<{
     product_id: string; delivered_cases: number; delivered_loose: number;
     price_per_case_cents: number; price_per_bottle_cents: number;
+    complimentary: boolean; comp_kind: string | null; comp_reason: string | null;
+    value_per_case_cents: number | null; value_per_bottle_cents: number | null;
   }>(
-    `SELECT product_id, delivered_cases, delivered_loose,
-            price_per_case_cents, price_per_bottle_cents
-     FROM order_line_items WHERE order_id = $1`, [args.orderId],
+    `SELECT oli.product_id, oli.delivered_cases, oli.delivered_loose,
+            oli.price_per_case_cents, oli.price_per_bottle_cents, ${COMP_COLUMNS}
+     FROM order_line_items oli ${COMP_JOINS} WHERE oli.order_id = $1`, [args.orderId],
   );
 
   // The discount and GCT decided on the order are the ones billed.
@@ -247,6 +254,7 @@ async function invoiceAndTakePayment(
       looseBottles: num(l.delivered_loose),
       pricePerCaseCents: num(l.price_per_case_cents),
       pricePerBottleCents: num(l.price_per_bottle_cents),
+      ...compFields(l),
     })),
   });
 
@@ -334,6 +342,10 @@ export async function collectOrder(
     }
     if (order.status === 'Delivered') {
       throw new RuleViolation(`${order.order_number} has already been collected`);
+    }
+    if (await t.maybeOne(`SELECT 1 FROM order_line_items WHERE order_id = $1 AND comp_pending`, [input.orderId])) {
+      throw new RuleViolation(`${order.order_number} has complimentary water waiting for an administrator `
+        + 'under Needs a decision. It can be collected once approved.');
     }
     if ((input.amountPaidCents ?? 0) > 0) await assertMethodAllowed(t, input.method ?? 'Cash');
 
@@ -455,7 +467,7 @@ export async function recordPastDelivery(
     : Math.max(0, Math.round(Number(input.emptiesReturned) || 0));
   const lines = await withBottleShortfall(db, input.lines ?? [], empties);
   const fixed = Math.max(0, Math.round(Number(input.discountFixedCents) || 0));
-  const priced = await resolveLines(db, customerId, lines);
+  const priced = await previewComplimentary(db, actor, customerId, on, await resolveLines(db, customerId, lines));
   const cust = await db.one<{ gct_exempt: boolean }>(`SELECT gct_exempt FROM customers WHERE id = $1`, [customerId]);
   const total = computeTotals(priced, fixed > 0 ? 0 : (input.discountPercent ?? 0),
     !(input.gctExempt ?? cust.gct_exempt), fixed).grandTotal;
@@ -477,8 +489,11 @@ export async function recordPastDelivery(
     discountPercent: input.discountPercent ?? 0,
     discountFixedCents: input.discountFixedCents ?? 0,
     discountReason: input.discountReason ?? null,
+    compReason: input.compReason ?? null,
+    afterTheFact: true,
     gctExempt: input.gctExempt ?? null,
-    paymentMethod: input.method === 'Cheque' || input.method === 'Other' ? null : (input.method ?? 'Cash'),
+    paymentMethod: input.method === 'Cheque' || input.method === 'Other' || input.method === 'Advertising offset'
+      ? null : (input.method ?? 'Cash'),
     notes,
   });
 

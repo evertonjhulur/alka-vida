@@ -29,6 +29,12 @@ export interface InvoiceLineInput {
   deliveredOn?: string | null;
   orderId?: string | null;
   reference?: string | null;
+  /** Complimentary water (24 Nov 2026): priced at nothing; value = what it would have cost. */
+  complimentary?: boolean;
+  compKind?: string | null;
+  compReason?: string | null;
+  valuePerCaseCents?: Cents | null;
+  valuePerBottleCents?: Cents | null;
 }
 
 export interface InvoiceLedgerRow {
@@ -185,11 +191,15 @@ async function insertLines(t: Queryable, invoiceId: string, lines: readonly Pric
       `INSERT INTO invoice_line_items
          (invoice_id, product_id, cases, loose_bottles,
           price_per_case_cents, price_per_bottle_cents, line_total_cents,
-          delivered_on, order_id, reference)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+          delivered_on, order_id, reference,
+          complimentary, comp_kind, comp_reason, value_per_case_cents, value_per_bottle_cents)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
       [invoiceId, l.productId, l.cases, l.looseBottles,
-       l.pricePerCaseCents, l.pricePerBottleCents, l.lineTotal,
-       l.deliveredOn ?? null, l.orderId ?? null, l.reference ?? null],
+       l.complimentary ? 0 : l.pricePerCaseCents, l.complimentary ? 0 : l.pricePerBottleCents,
+       l.complimentary ? 0 : l.lineTotal,
+       l.deliveredOn ?? null, l.orderId ?? null, l.reference ?? null,
+       !!l.complimentary, l.complimentary ? (l.compKind ?? 'OneOff') : null, l.complimentary ? (l.compReason ?? null) : null,
+       l.complimentary ? (l.valuePerCaseCents ?? null) : null, l.complimentary ? (l.valuePerBottleCents ?? null) : null],
     );
   }
 }
@@ -203,14 +213,20 @@ async function priceLines(
     const product = await t.one<{ bottles_per_case: number }>(
       `SELECT bottles_per_case FROM products WHERE id = $1`, [l.productId],
     );
+    // A complimentary line is priced at nothing, whatever it says (24 Nov 2026).
+    const free = !!l.complimentary;
+    const ppc = free ? 0 : l.pricePerCaseCents;
+    const ppb = free ? 0 : l.pricePerBottleCents;
     out.push({
       ...l,
+      pricePerCaseCents: ppc,
+      pricePerBottleCents: ppb,
       lineTotal: computeLineTotal({
         bottlesPerCase: num(product.bottles_per_case),
         cases: l.cases,
         looseBottles: l.looseBottles,
-        pricePerCase: l.pricePerCaseCents,
-        pricePerBottle: l.pricePerBottleCents,
+        pricePerCase: ppc,
+        pricePerBottle: ppb,
       }),
     });
   }
@@ -324,12 +340,18 @@ export async function editInvoiceIn(
       : (await t.query<Record<string, unknown>>(
           `SELECT product_id, cases, loose_bottles, price_per_case_cents,
                   price_per_bottle_cents, line_total_cents, delivered_on::text AS delivered_on,
-                  order_id, reference
+                  order_id, reference, complimentary, comp_kind, comp_reason,
+                  value_per_case_cents, value_per_bottle_cents
            FROM invoice_line_items WHERE invoice_id = $1`, [invoiceId],
         )).map((r) => ({
           deliveredOn: (r.delivered_on as string) ?? null,
           orderId: (r.order_id as string) ?? null,
           reference: (r.reference as string) ?? null,
+          complimentary: !!r.complimentary,
+          compKind: (r.comp_kind as string) ?? null,
+          compReason: (r.comp_reason as string) ?? null,
+          valuePerCaseCents: r.value_per_case_cents == null ? null : num(r.value_per_case_cents),
+          valuePerBottleCents: r.value_per_bottle_cents == null ? null : num(r.value_per_bottle_cents),
           productId: r.product_id as string,
           cases: num(r.cases),
           looseBottles: num(r.loose_bottles),

@@ -10,6 +10,9 @@ import type { Actor } from './core.ts';
 import { audit, businessTimeNow, businessToday, getSetting, nextNumber, num, requireRole } from './core.ts';
 import { assertAvailable } from './brands.ts';
 import { NEEDS_ROUND_SQL, shortDay } from './noround.ts';
+import {
+  applyComplimentary, approvedOneOffs, closeComplimentaryRequests, insertOrderLines, requestComplimentary,
+} from './complimentary.ts';
 import type { Cents, DeliveryMode, PaymentMethod, RecurrencePattern } from '@alka/shared';
 import {
   computeTotals, computeLineTotal, totalBottles, RuleViolation, composeAddress,
@@ -23,6 +26,12 @@ export interface OrderLineInput {
   /** Optional override; otherwise resolved from the customer price tier. */
   pricePerCaseCents?: Cents;
   pricePerBottleCents?: Cents;
+  /**
+   * Free water asked for on this line (24 Nov 2026). It comes out of the
+   * customer's complimentary allowance first; anything beyond that is a
+   * one-off, which from office staff waits for an administrator.
+   */
+  complimentary?: boolean;
 }
 
 export interface CreateOrderInput {
@@ -36,6 +45,14 @@ export interface CreateOrderInput {
   discountFixedCents?: Cents;
   /** Why the discount, for whoever approves it (19 Nov 2026). */
   discountReason?: string | null;
+  /** Why complimentary water outside an allowance is complimentary (24 Nov 2026). */
+  compReason?: string | null;
+  /**
+   * It has already gone (a counter sale, or recorded after the day): office
+   * staff's one-off complimentary water is complimentary at once and is
+   * reviewed by an administrator after the fact, instead of being held.
+   */
+  afterTheFact?: boolean;
   /** No GCT on this order. Defaults to the customer's own exemption. */
   gctExempt?: boolean | null;
   /** One of the customer's extra delivery addresses; blank = main address. */
@@ -95,7 +112,7 @@ export interface CreateOrderResult {
   needsReview?: boolean;
 }
 
-interface ResolvedLine {
+export interface ResolvedLine {
   productId: string;
   bottlesPerCase: number;
   cases: number;
@@ -105,6 +122,8 @@ interface ResolvedLine {
   pricePerBottleCents: Cents;
   priceTier: string | null;
   lineTotal: Cents;
+  /** Asked to be free (OrderLineInput.complimentary). */
+  askedFree?: boolean;
 }
 
 /**
@@ -146,7 +165,7 @@ export async function resolveLines(
   await assertAvailable(t, customerId, lines.map((l) => l.productId), opts.alreadyOnIt);
 
   const resolved: ResolvedLine[] = [];
-  for (const line of lines) {
+  for (let line of lines) {
     const product = await t.maybeOne<{
       id: string; bottles_per_case: number;
       price_per_case_cents: number; price_per_bottle_cents: number; active: boolean; name: string;
@@ -172,6 +191,11 @@ export async function resolveLines(
           [customer.price_tier_id, line.productId],
         )
       : null;
+
+    // Free water is priced at the customer's own rate (what it would have
+    // cost them); a typed price on a free line means nothing.
+    const askedFree = line.complimentary === true;
+    if (askedFree) { line = { ...line, pricePerCaseCents: undefined, pricePerBottleCents: undefined }; }
 
     // Below their own price, typed by office staff: refused (19 Nov 2026).
     if (opts.pricedBy && opts.pricedBy.role !== 'admin') {
@@ -216,6 +240,7 @@ export async function resolveLines(
       pricePerCaseCents, pricePerBottleCents,
       priceTier: special ? 'Special price' : tierPrice?.tier ?? null,
       lineTotal,
+      askedFree,
     });
   }
   return resolved;
@@ -268,10 +293,27 @@ export async function createOrder(
     const warnings: string[] = [];
     const empties = input.emptiesExpected == null || (input.emptiesExpected as unknown) === ''
       ? null : Math.max(0, Math.round(Number(input.emptiesExpected) || 0));
-    const lines = await resolveLines(t, input.customerId,
+    const resolved = await resolveLines(t, input.customerId,
       await withBottleShortfall(t, input.lines, empties),
       // A quote's prices and a standing order's run were authorised already.
       { pricedBy: input.quotationId || input.parentRecurringId ? null : actor });
+
+    // Complimentary water (24 Nov 2026): the customer's allowance, then any
+    // one-off ticked Complimentary.
+    const compDay = input.requestedDeliveryDate ?? input.orderDate ?? businessToday();
+    const comp = await applyComplimentary(t, actor, input.customerId, String(compDay).slice(0, 10), resolved);
+    const compReason = input.compReason?.trim() || null;
+    if (comp.oneOffUnits > 0 && !compReason) {
+      throw new RuleViolation('say why the water is complimentary (for example a sample, an event, a donation or goodwill)');
+    }
+    warnings.push(...comp.warnings);
+    // Already gone: office staff's one-off is complimentary now, reviewed after.
+    const lines = input.afterTheFact
+      ? comp.lines.map((l) => (l.compPending ? {
+          ...l, compPending: false, complimentary: true, pricePerCaseCents: 0, pricePerBottleCents: 0, lineTotal: 0,
+        } : l))
+      : comp.lines;
+    const compHeld = lines.some((l) => l.compPending);
 
     const cust = await t.one<{ gct_exempt: boolean }>(
       `SELECT gct_exempt FROM customers WHERE id = $1`, [input.customerId],
@@ -315,12 +357,12 @@ export async function createOrder(
           subtotal_cents, discount_amount_cents, gct_cents, grand_total_cents,
           discount_fixed_cents, gct_exempt, address_id, quotation_id,
           customer_po, needs_review, empties_expected, pay_when, review_reason, seen_at,
-          discount_status)
+          discount_status, comp_reason)
        VALUES ($1,$2,COALESCE($3::date, business_today()),$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,
                $17,$18,$19,$20,$21,$22,$23,$24,$25,
                -- An online order is new to the office until someone sees it.
                CASE WHEN $10 = 'Portal' THEN NULL ELSE now() END,
-               $26)
+               $26, $27)
        RETURNING id`,
       [
         orderNumber, input.customerId, input.orderDate ?? null,
@@ -330,11 +372,11 @@ export async function createOrder(
         input.source ?? 'Admin', input.deliveryMode, pct,
         totals.subtotal, totals.discountAmount, totals.gct, totals.grandTotal,
         fixed, gctExempt, input.addressId ?? null, input.quotationId ?? null,
-        input.customerPo?.trim() || null, input.needsReview === true, empties,
+        input.customerPo?.trim() || null, input.needsReview === true || compHeld, empties,
         input.payWhen === 'Now' || input.payWhen === 'On delivery' || input.payWhen === 'On account'
           ? input.payWhen : null,
         input.needsReview ? (input.reviewReason === 'SpecialDay' ? 'SpecialDay' : 'SameDay') : null,
-        discountStatus,
+        discountStatus, compReason,
       ],
     );
     if (discountStatus === 'Pending' && !inherited) {
@@ -346,15 +388,20 @@ export async function createOrder(
         + 'Until then its invoice is for the full amount.');
     }
 
-    for (const l of lines) {
-      await t.query(
-        `INSERT INTO order_line_items
-           (order_id, product_id, cases, loose_bottles, total_bottles,
-            price_per_case_cents, price_per_bottle_cents, price_tier)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-        [order.id, l.productId, l.cases, l.looseBottles, l.totalBottles,
-         l.pricePerCaseCents, l.pricePerBottleCents, l.priceTier],
-      );
+    await insertOrderLines(t, order.id, lines);
+
+    // One-off complimentary water from office staff: held until an
+    // administrator decides, or - already gone - reviewed after the fact.
+    const afterNeedsReview = input.afterTheFact && actor.role !== 'admin' && comp.lines.some((l) => l.compPending);
+    if (compHeld || afterNeedsReview) {
+      await requestComplimentary(t, actor, {
+        orderId: order.id, orderNumber, customerId: input.customerId,
+        valueCents: comp.pendingValueCents, reason: compReason, afterTheFact: !!afterNeedsReview,
+      });
+      warnings.push(afterNeedsReview
+        ? `The complimentary water on ${orderNumber} goes to an administrator to review. If it is turned down it is charged.`
+        : `${orderNumber} has complimentary water, so it is waiting for an administrator under Needs a decision. `
+          + 'It goes out once approved.');
     }
 
     let sheetId: string | null = null;
@@ -384,7 +431,7 @@ export async function createOrder(
         : `${orderNumber} is for today but came in after the same-day cut-off, so it is waiting `
           + 'under Needs a decision. Approve it there to put it on today\'s round.');
       void req;
-    } else if (input.deliveryMode === 'Delivery' && !input.noRound) {
+    } else if (input.deliveryMode === 'Delivery' && !input.noRound && !compHeld) {
       const placement = await placeOnDeliverySheet(t, order.id, input.customerId,
         input.requestedDeliveryDate ?? null, input.addressId ?? null);
       sheetId = placement.sheetId;
@@ -407,7 +454,7 @@ export async function createOrder(
       grandTotalCents: totals.grandTotal,
       deliverySheetId: sheetId, deliveryStopId: stopId, warnings,
       deliveryDate: input.requestedDeliveryDate ?? null,
-      needsReview: input.needsReview === true,
+      needsReview: input.needsReview === true || compHeld,
     };
   });
 }
@@ -828,6 +875,8 @@ export async function editOrder(
     addressId?: string | null;
     /** Switch between delivery and collection (25 Nov 2026). */
     deliveryMode?: 'Delivery' | 'Pickup';
+    /** Why the complimentary water (24 Nov 2026); blank keeps the one on the order. */
+    compReason?: string | null;
   },
 ): Promise<{ subtotalCents: Cents; gctCents: Cents; grandTotalCents: Cents; warnings: string[] }> {
   requireRole(actor, 'admin', 'user');
@@ -837,11 +886,12 @@ export async function editOrder(
       id: string; customer_id: string; status: string; order_number: string;
       discount_percent: number; requested_delivery_date: string | null;
       discount_fixed_cents: number; gct_exempt: boolean; delivery_mode: string;
-      address_id: string | null; needs_review: boolean;
+      address_id: string | null; needs_review: boolean; comp_reason: string | null; order_date: string;
     }>(
       `SELECT id, customer_id, status, order_number, discount_percent,
               requested_delivery_date::text AS requested_delivery_date,
-              discount_fixed_cents, gct_exempt, delivery_mode, address_id, needs_review
+              discount_fixed_cents, gct_exempt, delivery_mode, address_id, needs_review, comp_reason,
+              order_date::text AS order_date
        FROM customer_orders WHERE id = $1 FOR UPDATE`,
       [orderId],
     );
@@ -906,17 +956,43 @@ export async function editOrder(
       ? await resolveLines(t, order.customer_id, changes.lines, { alreadyOnIt: onIt, pricedBy: actor })
       : null;
 
+    let compHeld = false;
+    let wasHeld = false;
     if (lines) {
+      // Complimentary water worked out again (24 Nov 2026): the allowance
+      // without this order's own use, and one-offs an administrator already
+      // approved on it stay approved.
+      const day = String(changes.requestedDeliveryDate || order.requested_delivery_date || order.order_date).slice(0, 10);
+      const approved = await approvedOneOffs(t, orderId);
+      wasHeld = !!(await t.maybeOne(`SELECT 1 FROM order_line_items WHERE order_id = $1 AND comp_pending`, [orderId]));
+      const comp = await applyComplimentary(t, actor, order.customer_id, day, lines,
+        { excludeOrderId: orderId, approvedOneOff: approved });
+      const reason = changes.compReason?.trim() || order.comp_reason || null;
+      if (comp.oneOffUnits > 0 && !reason) {
+        throw new RuleViolation('say why the water is complimentary (for example a sample, an event, a donation or goodwill)');
+      }
+      warnings.push(...comp.warnings);
       await t.query(`DELETE FROM order_line_items WHERE order_id = $1`, [orderId]);
-      for (const l of lines) {
+      await insertOrderLines(t, orderId, comp.lines);
+      if (reason !== order.comp_reason) {
+        await t.query(`UPDATE customer_orders SET comp_reason = $2 WHERE id = $1`, [orderId, reason]);
+      }
+      compHeld = comp.lines.some((l) => l.compPending);
+      if (compHeld) {
+        await requestComplimentary(t, actor, {
+          orderId, orderNumber: order.order_number, customerId: order.customer_id,
+          valueCents: comp.pendingValueCents, reason, afterTheFact: false,
+        });
+        await t.query(`UPDATE customer_orders SET needs_review = true WHERE id = $1`, [orderId]);
+        // Off a round that has not started: it goes out once approved.
         await t.query(
-          `INSERT INTO order_line_items
-             (order_id, product_id, cases, loose_bottles, total_bottles,
-              price_per_case_cents, price_per_bottle_cents, price_tier)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-          [orderId, l.productId, l.cases, l.looseBottles, l.totalBottles,
-           l.pricePerCaseCents, l.pricePerBottleCents, l.priceTier],
-        );
+          `DELETE FROM delivery_stops st USING delivery_sheets ds
+           WHERE st.order_id = $1 AND st.stop_outcome = 'Pending' AND ds.id = st.delivery_sheet_id AND ds.started_at IS NULL`,
+          [orderId]);
+        warnings.push(`${order.order_number} has complimentary water, so it is waiting for an administrator under `
+          + 'Needs a decision. It goes out once approved.');
+      } else if (wasHeld) {
+        await closeComplimentaryRequests(t, actor, orderId, 'no complimentary water waiting after the order was changed');
       }
     }
 
@@ -1045,7 +1121,7 @@ export async function editOrder(
     // For the audit log (27 Oct 2026): a moved order says from where to where.
     let movedFrom: string | null = null;
     let movedTo: string | null = null;
-    if ((dateMoved || addressMoved) && order.delivery_mode === 'Delivery' && !newMode && !order.needs_review) {
+    if ((dateMoved || addressMoved) && order.delivery_mode === 'Delivery' && !newMode && !order.needs_review && !compHeld) {
       const current = await t.maybeOne<{ id: string; started: boolean; zone: string; day: string }>(
         `SELECT st.id, (ds.started_at IS NOT NULL) AS started, ds.zone, ds.delivery_date::text AS day
          FROM delivery_stops st JOIN delivery_sheets ds ON ds.id = st.delivery_sheet_id
@@ -1070,6 +1146,23 @@ export async function editOrder(
           const to = await t.one<{ zone: string; day: string }>(
             `SELECT zone, delivery_date::text AS day FROM delivery_sheets WHERE id = $1`, [placed.sheetId]);
           movedTo = `${to.zone} round, ${to.day}`;
+        }
+      }
+    }
+
+    // No longer waiting on complimentary water (and nothing else holds it):
+    // it goes on its round now.
+    if (wasHeld && !compHeld) {
+      const otherWait = await t.maybeOne(
+        `SELECT 1 FROM approval_requests WHERE entity_id = $1 AND status = 'Pending'
+           AND request_type IN ('SameDayOrder','SpecialDayOrder')`, [orderId]);
+      if (!otherWait) {
+        await t.query(`UPDATE customer_orders SET needs_review = false WHERE id = $1`, [orderId]);
+        const onRound = await t.maybeOne(`SELECT 1 FROM delivery_stops WHERE order_id = $1`, [orderId]);
+        if (order.delivery_mode === 'Delivery' && !onRound) {
+          const placed = await placeOnDeliverySheet(t, orderId, order.customer_id,
+            changes.requestedDeliveryDate ?? order.requested_delivery_date, addressId);
+          warnings.push(...placed.warnings);
         }
       }
     }
@@ -1187,6 +1280,8 @@ export async function listOrders(
    */
   return db.query(
     `SELECT o.*, c.name AS customer_name, c.delivery_zone AS customer_zone, c.email AS customer_email,
+            EXISTS (SELECT 1 FROM order_line_items cx WHERE cx.order_id = o.id AND cx.comp_pending) AS comp_waiting,
+            EXISTS (SELECT 1 FROM order_line_items cx WHERE cx.order_id = o.id AND cx.complimentary) AS has_complimentary,
             c.invoice_cycle AS customer_invoice_cycle,
             business_today() AS today,
             -- Delivered or collected but on no invoice yet: a weekly / monthly

@@ -119,6 +119,7 @@ async function lookups(db: Queryable, rows: Row[]): Promise<Lookups> {
 const REQUEST_WORDS: Record<string, string> = {
   SameDayOrder: 'same-day order', SpecialDayOrder: 'order for a day that is not theirs', Discount: 'discount',
   CreditNote: 'credit note', PaymentChange: 'payment change', StopCorrection: 'delivery correction',
+  Complimentary: 'complimentary water',
 };
 
 /** One sentence for one row. Never throws: a row it cannot word gets a plain fallback. */
@@ -271,6 +272,11 @@ function sentence(r: Row, L: Lookups): string {
         return `${d.sameDayDecision ? 'Same-day' : 'Special-day'} request for ${number} (${who}): ${String(dec).toLowerCase()}`
           + (d.alreadyDelivered ? ' - it had already been delivered, so nothing was moved.' : d.deliveryDate ? `, for ${dayWords(d.deliveryDate)}.` : '.');
       }
+      if (d.complimentaryDecision) {
+        return d.complimentaryDecision === 'Approved' ? `Complimentary water on ${number} (${who}) approved.`
+          : d.cancelled ? `Complimentary water on ${number} (${who}) turned down: order cancelled.`
+            : `Complimentary water on ${number} (${who}) turned down: charged at their price.`;
+      }
       if (d.dateRequestSettled) return `${number} (${who}): ${d.dateRequestSettled}; its waiting request was settled as approved.`;
       if (d.status === 'Cancelled') return `Order ${number} (${who}) cancelled${d.cancelledByCustomer ? ' by the customer' : ''}.${why}`;
       if (d.emailedConfirmationTo) return `Confirmation of ${number} emailed to ${d.emailedConfirmationTo}${copiesWords(d)}.`;
@@ -319,6 +325,13 @@ function sentence(r: Row, L: Lookups): string {
       // A run deleted or edited (11 Nov 2026) writes its own sentence.
       if ((d.deleted || d.edited) && typeof d.summary === 'string') return `${d.summary}${why}`;
       break;
+    case 'ComplimentaryAllowance': {
+      // Complimentary water allowances (24 Nov 2026).
+      const name = r.entity_label ?? 'a customer';
+      if (r.action === 'delete') return `Complimentary allowance removed for ${name}.`;
+      const what = d.basis === 'Value' ? `${cash(d.valueCents)} of water` : `${d.quantity} of ${d.product ?? 'a product'}`;
+      return `Complimentary allowance ${r.action === 'create' ? 'set' : 'changed'} for ${name}: ${what} a ${d.period === 'Month' ? 'month' : 'week'} (${d.reason}).`;
+    }
     case 'PriceTier': {
       // Price lists (19 Nov 2026): renamed, copied, everyone moved.
       const name = r.entity_label ?? 'a price list';
