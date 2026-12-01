@@ -175,7 +175,7 @@ export async function signUp(db: Db, input: SignupInput): Promise<SignupResult> 
     const user = await db.maybeOne(`SELECT 1 FROM users WHERE lower(email) = lower($1)`, [email]);
     if (user) throw new RuleViolation('There is already an Alka Vida login for this email. Sign in instead, or use Forgot password.');
     if ((await customersWithEmail(db, email)).length > 0) {
-      throw new RuleViolation(`This email is already on one of our customer accounts. Use "Continue with Google" with it, or call us on ${PHONE} and we'll send you a link to set your password.`);
+      throw new RuleViolation('This email is already on one of our customer accounts, so you don\'t need a new one. Sign in with "Continue with Google", or use "Forgot password?" on the sign-in page and we\'ll email you a link to set your password.');
     }
   }
 

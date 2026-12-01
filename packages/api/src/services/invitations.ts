@@ -25,6 +25,7 @@ import type { Db } from '../db/index.ts';
 import type { Actor } from './core.ts';
 import { audit, requireRole, siteUrl } from './core.ts';
 import { hashPassword } from '../lib/auth.ts';
+import { customerGreeting } from './greeting.ts';
 import { RuleViolation } from '@alka/shared';
 
 /** Long enough that guessing is hopeless; a URL-safe single token. */
@@ -222,12 +223,51 @@ export async function requestPasswordReset(
   const address = (email ?? '').trim().toLowerCase();
   if (!address.includes('@')) return { sent: false, reason: 'no address' };
 
-  const user = await db.maybeOne<{ id: string; name: string; email: string }>(
+  let user = await db.maybeOne<{ id: string; name: string; email: string }>(
     `SELECT id, name, email FROM users
      WHERE lower(email) = $1 AND active AND email NOT LIKE '%@alkavida.local'`,
     [address],
   );
-  if (!user) return { sent: false, reason: 'no such login' };
+
+  // A customer the office already has, with this email and no login yet
+  // (Everton, 30 Nov 2026): the customers brought across from QuickBooks have
+  // no logins, and most of them don't use Google. Forgot password is their
+  // way in: the login is made here, unusable until they follow the link, so
+  // only someone who can read that mailbox gets in. Exactly one customer, or
+  // nothing - an email shared by two accounts is for the office to sort out.
+  let firstTime = false;
+  let greet = '';
+  if (!user) {
+    const anyLogin = await db.maybeOne(`SELECT 1 FROM users WHERE lower(email) = $1`, [address]);
+    if (anyLogin) return { sent: false, reason: 'no such login' };
+    const known = await db.query<{
+      id: string; name: string; user_id: string | null; contact_person: string | null; account_type: string | null;
+    }>(
+      `SELECT id, name, user_id, contact_person, account_type FROM customers
+       WHERE active AND NOT is_walk_in AND lower(trim(email)) = $1`, [address],
+    );
+    if (known.length !== 1 || known[0].user_id) return { sent: false, reason: 'no such login' };
+    if (!mailConfigured()) return { sent: false, reason: 'no mail account is set up' };
+    const c = known[0];
+    greet = customerGreeting(c);
+    user = await db.tx(async (t) => {
+      const u = await t.one<{ id: string; name: string; email: string }>(
+        `INSERT INTO users (email, name, password_hash, role)
+         VALUES ($1,$2,$3,'customer') RETURNING id, name, email`,
+        [address, c.name, UNUSABLE_PASSWORD],
+      );
+      // Guarded, so two clicks at once cannot attach two logins.
+      const linked = await t.query(
+        `UPDATE customers SET user_id = $2 WHERE id = $1 AND user_id IS NULL RETURNING id`, [c.id, u.id],
+      );
+      if (linked.length === 0) throw new RuleViolation('that account already has a login');
+      await audit(t, { id: u.id, name: c.name, role: 'customer' },
+        'create', 'User', u.id, c.name, { loginMadeFromForgotPassword: true, customerId: c.id });
+      return u;
+    }).catch(() => null);
+    if (!user) return { sent: false, reason: 'no such login' };
+    firstTime = true;
+  }
 
   // One a minute is plenty; this also stops the button being used to flood
   // somebody's inbox.
@@ -248,27 +288,44 @@ export async function requestPasswordReset(
     );
     await t.query(
       `INSERT INTO user_invitations (user_id, token_hash, expires_at, created_by, purpose)
-       VALUES ($1,$2,$3,$1,'reset')`,
-      [user.id, hashToken(token), expiresAt.toISOString()],
+       VALUES ($1,$2,$3,$1,$4)`,
+      [user.id, hashToken(token), expiresAt.toISOString(), firstTime ? 'invite' : 'reset'],
     );
     await audit(t, { id: user.id, name: user.name, role: 'customer' },
-      'update', 'User', user.id, user.name, { passwordResetRequested: true });
+      'update', 'User', user.id, user.name, { passwordResetRequested: true, firstTime });
   });
 
   try {
     const link = invitationLink(token);
-    const mail = renderEmail({
-      preheader: 'Choose a new password',
-      heading: 'Reset your password',
-      greeting: `Good day ${user.name},`,
-      intro: 'Somebody (hopefully you) asked to reset the password for your Alka Vida account. '
-        + 'Use the button below to choose a new one.',
-      button: { label: 'Choose a new password', url: link },
-      outro: 'The link works once and expires in 24 hours. If you did not ask for this, ignore this '
-        + `email: your password has not changed.\n\nIf the button does not work, copy this into your browser:\n${link}`,
-      offer: null,
+    const mail = firstTime
+      ? renderEmail({
+        preheader: 'Choose your password for your Alka Vida account',
+        heading: 'Set your password',
+        greeting: greet ? `Good day ${greet},` : 'Good day,',
+        intro: 'You asked to sign in to your Alka Vida account online. Choose your password with the '
+          + 'button below, then sign in at alkavidaja.com with this email address to see your account '
+          + 'and order water.',
+        button: { label: 'Choose my password', url: link },
+        outro: 'The link works once and expires in 24 hours. If you did not ask for this, ignore this '
+          + `email: nothing has changed.\n\nIf the button does not work, copy this into your browser:\n${link}`,
+        offer: null,
+      })
+      : renderEmail({
+        preheader: 'Choose a new password',
+        heading: 'Reset your password',
+        greeting: `Good day ${user.name},`,
+        intro: 'Somebody (hopefully you) asked to reset the password for your Alka Vida account. '
+          + 'Use the button below to choose a new one.',
+        button: { label: 'Choose a new password', url: link },
+        outro: 'The link works once and expires in 24 hours. If you did not ask for this, ignore this '
+          + `email: your password has not changed.\n\nIf the button does not work, copy this into your browser:\n${link}`,
+        offer: null,
+      });
+    await sendMail({
+      to: user.email,
+      subject: firstTime ? 'Set your Alka Vida password' : 'Reset your Alka Vida password',
+      text: mail.text, html: mail.html,
     });
-    await sendMail({ to: user.email, subject: 'Reset your Alka Vida password', text: mail.text, html: mail.html });
     return { sent: true };
   } catch (err) {
     return { sent: false, reason: err instanceof Error ? err.message : 'sending failed' };

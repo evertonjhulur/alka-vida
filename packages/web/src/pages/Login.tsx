@@ -96,13 +96,13 @@ export default function Login({ onSignedIn }: { onSignedIn: (s: Session) => void
 
         {forgot ? (
           <>
-            <h1 className="auth-h1">Reset your password</h1>
-            <p className="auth-sub">We'll email you a link to choose a new one.</p>
+            <h1 className="auth-h1">Set or reset your password</h1>
+            <p className="auth-sub">Enter the email on your Alka Vida account and we'll email you a link to choose a password. First time signing in? This works for you too.</p>
             <form className="auth-card" onSubmit={sendReset}>
               {error && <div className="notice error">{error}</div>}
               {resetSent ? (
                 <div className="notice ok">
-                  If <strong>{email}</strong> has an Alka Vida login, a link to choose a new
+                  If <strong>{email}</strong> is on an Alka Vida account, a link to choose a
                   password is on its way. It works once, for 24 hours. Check your spam folder
                   if it does not arrive in a few minutes.
                 </div>

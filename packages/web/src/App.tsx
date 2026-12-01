@@ -8,6 +8,7 @@ import Login from './pages/Login';
 import PublicSite, { SITE_PATHS } from './site/Site';
 import Dashboard from './pages/Dashboard';
 import Customers from './pages/Customers';
+import PortalInvites from './pages/PortalInvites';
 import CustomerImport from './pages/CustomerImport';
 import NewOrder from './pages/NewOrder';
 import Orders from './pages/Orders';
@@ -122,7 +123,7 @@ const NAV: NavItem[] = [
    * `also` keeps the menu item lit on every one of them.
    */
   { to: '/orders', label: 'Orders', roles: ['admin', 'user'], section: 'Sales', also: ['/recurring', '/quotes'], badge: 'quotes' },
-  { to: '/customers', label: 'Customers', roles: ['admin', 'user'], section: 'Sales', also: ['/messages'] },
+  { to: '/customers', label: 'Customers', roles: ['admin', 'user'], section: 'Sales', also: ['/messages', '/portal-invites'] },
 
   { to: '/delivery', label: 'Delivery rounds', roles: ['admin', 'user'], section: 'Deliveries', badge: 'rounds' },
   { to: '/reminders', label: "Tomorrow's reminders", roles: ['admin', 'user'], section: 'Deliveries' },
@@ -157,6 +158,8 @@ const NAV: NavItem[] = [
 /** Tabs on the pages that bring several screens under one menu item. */
 const ORDERS: Tab[] = [['/orders', 'Orders'], ['/recurring', 'Standing orders'], ['/quotes', 'Quotes']];
 const CUSTOMERS: Tab[] = [['/customers', 'Customers'], ['/messages', 'Messages & news']];
+/** Administrators also see Online invitations (30 Nov 2026). */
+const CUSTOMERS_ADMIN: Tab[] = [...CUSTOMERS, ['/portal-invites', 'Online invitations']];
 const INVOICES: Tab[] = [['/invoices', 'Invoices'], ['/credit-notes', 'Credit notes']];
 const STOCK: Tab[] = [['/stock', 'Stock levels'], ['/stock-count', 'Count'], ['/bottle-pool', 'Bottle pool']];
 const PURCHASING: Tab[] = [['/purchase-orders', 'Purchase orders'], ['/suppliers', 'Suppliers'], ['/materials', 'Raw materials']];
@@ -350,7 +353,7 @@ function Shell({ session }: { session: Session }) {
           <Route path="/orders/new" element={<Keyed><NewOrder /></Keyed>} />
           <Route path="/orders" element={<><SectionTabs tabs={ORDERS} badges={tabBadges} /><Orders /></>} />
           <Route path="/recurring" element={<><SectionTabs tabs={ORDERS} badges={tabBadges} /><Recurring /></>} />
-          <Route path="/customers" element={<><SectionTabs tabs={CUSTOMERS} /><Keyed><Customers session={session} /></Keyed></>} />
+          <Route path="/customers" element={<><SectionTabs tabs={session.role === 'admin' ? CUSTOMERS_ADMIN : CUSTOMERS} /><Keyed><Customers session={session} /></Keyed></>} />
           <Route path="/customers/import" element={<CustomerImport />} />
           <Route path="/customers/:customerId" element={<CustomerRecord session={session} />} />
           <Route path="/pricing" element={<><BackToSettings /><Pricing session={session} /></>} />
@@ -371,7 +374,8 @@ function Shell({ session }: { session: Session }) {
           <Route path="/settings/start-fresh" element={<StartFresh session={session} />} />
           <Route path="/products/import" element={<ProductImport />} />
           <Route path="/settings/notifications" element={<><BackToSettings /><NotificationSettings session={session} /></>} />
-          <Route path="/messages" element={<><SectionTabs tabs={CUSTOMERS} /><Messages session={session} /></>} />
+          <Route path="/messages" element={<><SectionTabs tabs={session.role === 'admin' ? CUSTOMERS_ADMIN : CUSTOMERS} /><Messages session={session} /></>} />
+          <Route path="/portal-invites" element={<><SectionTabs tabs={CUSTOMERS_ADMIN} /><PortalInvites session={session} /></>} />
           <Route path="/reminders" element={<><SectionTabs tabs={REMINDERS} /><Reminders /></>} />
           <Route path="/reminders/history" element={<><SectionTabs tabs={REMINDERS} /><ReminderHistory /></>} />
           <Route path="/send" element={<SendEmail />} />

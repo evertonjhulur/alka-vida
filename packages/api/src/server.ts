@@ -66,6 +66,8 @@ import { registerLocationRoutes } from './routes/locations.ts';
 import { registerGoLiveRoutes } from './routes/golive.ts';
 import { registerPaymentFixRoutes } from './routes/paymentfix.ts';
 import { registerSendScreenRoutes } from './routes/sendscreen.ts';
+import { registerPortalInviteRoutes } from './routes/portalinvites.ts';
+import { sendDueInvites } from './services/portalinvites.ts';
 import { productAvailableSql, ownProductSql } from './services/brands.ts';
 import * as messaging from './services/messaging.ts';
 import * as paperwork from './services/paperwork.ts';
@@ -2050,6 +2052,7 @@ export async function buildServer(db: Db) {
   registerGoLiveRoutes(app as never, db, { allow: allow as never, actorOf });
   registerPaymentFixRoutes(app as never, db, { allow: allow as never, actorOf });
   registerSendScreenRoutes(app as never, db, { allow: allow as never, actorOf });
+  registerPortalInviteRoutes(app as never, db, { allow: allow as never, actorOf });
 
   return app;
 }
@@ -2144,6 +2147,14 @@ if (import.meta.filename === process.argv[1]) {
     void runStandingOrders('hourly check').then(() => runAutomatic('hourly check'));
   }, 60 * 60 * 1000);
   timer.unref();
+
+  // Invitations to customers go out at the minute the office chose (30 Nov 2026).
+  const inviteTimer = setInterval(() => {
+    void sendDueInvites(db).then((r) => {
+      if (r.sent || r.failed) console.log(`  Portal invitations: ${r.sent} sent, ${r.failed} could not be sent.`);
+    }).catch((err) => console.error(`  Portal invitations did not run: ${(err as Error).message}`));
+  }, 60 * 1000);
+  inviteTimer.unref();
 
   const app = await buildServer(db);
   const port = Number(process.env.PORT ?? 3001);

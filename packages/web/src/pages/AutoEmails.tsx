@@ -325,7 +325,7 @@ function EmailWording({ isAdmin }: { isAdmin: boolean }) {
         </div>
       </fieldset>
       <p className="muted small" style={{ marginTop: 0 }}>
-        Each blank is filled in for the customer the email goes to: {'{customer}'} is their name, {'{contact}'} the contact person (or the name).
+        Each blank is filled in for the customer the email goes to: {'{name}'} is the first name they are greeted by (the contact person's, or an individual's own; empty for a business with no contact), {'{customer}'} is their name, {'{contact}'} the contact person (or the name).
       </p>
       {isAdmin ? (
         <div className="row">

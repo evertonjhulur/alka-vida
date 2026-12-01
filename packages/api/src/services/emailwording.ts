@@ -15,6 +15,7 @@ import { RuleViolation } from '@alka/shared';
 import type { Db, Queryable } from '../db/index.ts';
 import type { Actor } from './core.ts';
 import { audit, num, requireRole } from './core.ts';
+import { customerGreeting } from './greeting.ts';
 
 export type WordingKind =
   | 'invoice' | 'invoices' | 'credit-note' | 'statement' | 'quote' | 'receipt' | 'purchase-order' | 'order';
@@ -30,37 +31,37 @@ interface KindInfo extends Wording { label: string; blanks: string[]; }
 export const WORDING: Record<WordingKind, KindInfo> = {
   invoice: {
     label: 'Invoice',
-    blanks: ['{customer}', '{contact}', '{number}', '{amount}', '{to pay}', '{due date}', '{invoice date}'],
+    blanks: ['{name}', '{customer}', '{contact}', '{number}', '{amount}', '{to pay}', '{due date}', '{invoice date}'],
     subject: 'Alka Vida invoice {number}',
     message: 'Good day,\n\nPlease find attached invoice {number} from Alka Vida.\n\nThank you for your business.',
   },
   invoices: {
     label: 'Several invoices for one customer',
-    blanks: ['{customer}', '{contact}', '{numbers}', '{count}', '{to pay}'],
+    blanks: ['{name}', '{customer}', '{contact}', '{numbers}', '{count}', '{to pay}'],
     subject: 'Alka Vida invoices {numbers}',
     message: 'Good day,\n\nPlease find attached invoices {numbers} from Alka Vida, in one PDF.\n\nThank you for your business.',
   },
   'credit-note': {
     label: 'Credit note',
-    blanks: ['{customer}', '{contact}', '{number}', '{amount}', '{date}'],
+    blanks: ['{name}', '{customer}', '{contact}', '{number}', '{amount}', '{date}'],
     subject: 'Alka Vida credit note {number}',
     message: 'Good day,\n\nPlease find attached credit note {number} from Alka Vida.\n\nThank you for your business.',
   },
   statement: {
     label: 'Statement',
-    blanks: ['{customer}', '{contact}', '{balance}', '{past due}', '{period}'],
+    blanks: ['{name}', '{customer}', '{contact}', '{balance}', '{past due}', '{period}'],
     subject: 'Alka Vida statement of account',
     message: 'Good day,\n\nPlease find attached your statement of account from Alka Vida.\n\nThank you for your business.',
   },
   quote: {
     label: 'Quotation',
-    blanks: ['{customer}', '{contact}', '{number}', '{amount}', '{valid until}'],
+    blanks: ['{name}', '{customer}', '{contact}', '{number}', '{amount}', '{valid until}'],
     subject: 'Alka Vida quotation {number}',
     message: 'Good day,\n\nPlease find attached quotation {number} from Alka Vida.\n\nTo go ahead, press "Accept this quotation" below, or simply reply to this email and we will take it from there.',
   },
   receipt: {
     label: 'Receipt',
-    blanks: ['{customer}', '{contact}', '{number}', '{amount}', '{date}'],
+    blanks: ['{name}', '{customer}', '{contact}', '{number}', '{amount}', '{date}'],
     subject: 'Alka Vida receipt {number}',
     message: 'Good day,\n\nWe have received your payment of {amount}. Your receipt is attached.\n\nThank you.',
   },
@@ -72,7 +73,7 @@ export const WORDING: Record<WordingKind, KindInfo> = {
   },
   order: {
     label: 'Order confirmation',
-    blanks: ['{customer}', '{contact}', '{number}', '{delivery date}'],
+    blanks: ['{name}', '{customer}', '{contact}', '{number}', '{delivery date}'],
     subject: 'Alka Vida order {number} received',
     message: 'Good day {customer},\n\nWe have your order and will have it with you as below.\n\nThe invoice is made out from what is actually delivered.',
   },
@@ -139,9 +140,12 @@ export async function setWording(db: Db, actor: Actor, kind: WordingKind, w: Wor
 
 /** Puts each blank's value in. A blank with no value is left as it was typed. */
 export function fillBlanks(text: string, values: Record<string, string>): string {
-  return text.replace(/\{([a-z ]+)\}/gi, (whole, name: string) => {
+  // A blank that comes out empty takes the space before it too, so "Good day
+  // {name}," reads "Good day," for a business with no contact person.
+  return text.replace(/( ?)\{([a-z ]+)\}/gi, (whole, space: string, name: string) => {
     const v = values[`{${name.toLowerCase()}}`];
-    return v === undefined ? whole : v;
+    if (v === undefined) return whole;
+    return v === '' ? '' : space + v;
   });
 }
 
@@ -176,10 +180,15 @@ export async function blankValues(
   db: Queryable, kind: WordingKind, ids: readonly string[], win: StatementWindow = {},
 ): Promise<Record<string, string>> {
   const who = async (customerId: string) => {
-    const c = await db.maybeOne<{ name: string; contact_person: string | null }>(
-      `SELECT name, contact_person FROM customers WHERE id = $1`, [customerId],
+    const c = await db.maybeOne<{ name: string; contact_person: string | null; account_type: string | null }>(
+      `SELECT name, contact_person, account_type FROM customers WHERE id = $1`, [customerId],
     );
-    return { '{customer}': c?.name ?? '', '{contact}': c?.contact_person?.trim() || c?.name || '' };
+    return {
+      '{customer}': c?.name ?? '',
+      '{contact}': c?.contact_person?.trim() || c?.name || '',
+      // First name, as the order reminders greet (30 Nov 2026).
+      '{name}': c ? customerGreeting(c) : '',
+    };
   };
   switch (kind) {
     case 'invoice':
