@@ -26,6 +26,7 @@ import * as undoDelivery from './services/undodelivery.ts';
 import * as routing from './services/routing.ts';
 import * as rounds from './services/rounds.ts';
 import * as straycents from './services/straycents.ts';
+import { replaceOpeningBalances } from './services/openingreplace.ts';
 import * as settlement from './services/settlement.ts';
 import * as opsreports from './services/opsreports.ts';
 import * as invoices from './services/invoices.ts';
@@ -1224,6 +1225,10 @@ export async function buildServer(db: Db) {
     async (req) => routing.deleteRound(db, actorOf(req), (req.params as { id: string }).id));
 
   // Stray cents on credit (27 Nov 2026): admins review and clear them.
+  // Replace a customer's QuickBooks opening balances with a reconciled list
+  // (30 Nov 2026). dryRun shows what it will do; administrators only.
+  app.post('/api/customers/:id/opening-balances/replace', { preHandler: allow('admin') },
+    async (req) => replaceOpeningBalances(db, actorOf(req), (req.params as { id: string }).id, (req.body ?? {}) as never));
   app.get('/api/stray-cents', { preHandler: allow('admin') }, async () => straycents.listStrayCents(db));
   app.post('/api/stray-cents/clear', { preHandler: allow('admin') },
     async (req) => straycents.clearStrayCents(db, actorOf(req), (req.body ?? {}) as { customerIds?: string[] }));

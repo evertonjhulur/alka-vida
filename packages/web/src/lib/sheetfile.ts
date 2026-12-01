@@ -10,6 +10,8 @@
  * is what is used).
  */
 
+import { readXls } from './xlsfile.ts';
+
 export type Table = string[][];
 
 /** Every sheet in the file, by name; a CSV is one sheet called "Sheet1". */
@@ -17,8 +19,10 @@ export async function readSheets(file: File): Promise<Record<string, Table>> {
   const buf = new Uint8Array(await file.arrayBuffer());
   const isZip = buf[0] === 0x50 && buf[1] === 0x4b;
   if (isZip) return readXlsx(buf);
+  // The old Excel format, as QuickBooks exports it (30 Nov 2026): read as it is.
+  if (buf[0] === 0xd0 && buf[1] === 0xcf && buf[2] === 0x11 && buf[3] === 0xe0) return readXls(buf);
   if (/\.xls$/i.test(file.name)) {
-    throw new Error('That is the old Excel format (.xls). Save it as .xlsx or .csv and choose it again.');
+    throw new Error('That .xls file could not be opened. Save it as .xlsx or .csv and choose it again.');
   }
   return { Sheet1: parseCsv(new TextDecoder('utf-8').decode(buf)) };
 }

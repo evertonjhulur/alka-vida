@@ -5,6 +5,7 @@ import { openSend, useSentRefresh } from '../lib/send';
 import { payMethods, useTakeCard } from '../lib/payments';
 import { money, date, statusTone, toCents, todayInJamaica, when } from '../lib/format';
 import StatementDialog from '../components/StatementDialog';
+import OpeningReplaceDialog from '../components/OpeningReplaceDialog';
 import CustomerForm, { customerToForm, formToPayload, BLANK_CUSTOMER, type CustomerFormValues } from '../components/CustomerForm';
 import LocationPinsPanel from '../components/LocationPinsPanel';
 import { AddressesPanel, BrandsPanel, SpecialPricesPanel } from '../components/CustomerExtras';
@@ -254,6 +255,7 @@ export default function CustomerRecord({ session }: { session: Session }) {
   const [waiting, setWaiting] = useState<Waiting[]>([]);
   /** Statement… asks for the period first (UX review, 11 Oct 2026). */
   const [statementOpen, setStatementOpen] = useState(false);
+  const [replaceOpen, setReplaceOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<HTMLDivElement>(null);
   const [newOpen, setNewOpen] = useState(false);
@@ -765,6 +767,13 @@ export default function CustomerRecord({ session }: { session: Session }) {
                         <span className="pop-meta">on the customers list</span>
                       </Link>
                     )}
+                    {session.role === 'admin' && !c.is_walk_in && (
+                      <button type="button" role="menuitem" className="pop-item pop-button"
+                              onClick={() => { setReplaceOpen(true); setMoreOpen(false); }}>
+                        <span>Replace QuickBooks balances</span>
+                        <span className="pop-meta">from a reconciled list</span>
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -887,6 +896,12 @@ export default function CustomerRecord({ session }: { session: Session }) {
         <StatementDialog customerId={c.id} customerName={c.name} customerEmail={c.email}
                          onClose={() => setStatementOpen(false)}
                          onDone={(m) => { setError(null); setMsg(m); }} />
+      )}
+
+      {replaceOpen && (
+        <OpeningReplaceDialog customerId={c.id} customerName={c.name}
+                              onClose={() => setReplaceOpen(false)}
+                              onDone={(m) => { setError(null); setMsg(m); load(); }} />
       )}
 
       {payOpen && (

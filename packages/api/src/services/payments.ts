@@ -531,6 +531,33 @@ async function putAgainstInvoice(
 }
 
 /**
+ * Every payment on the customer's account (not against an invoice) put on
+ * their open invoices, oldest first - the office's usual rule for money not
+ * split by the customer (15 Oct 2026). Money taken with an order still to be
+ * delivered is kept for that order. Used when QuickBooks opening balances
+ * are replaced (30 Nov 2026). Runs inside the caller's transaction.
+ */
+export async function applyOnAccountOldestFirst(
+  t: Queryable, actor: Actor | null, customerId: string,
+): Promise<Array<{ invoiceNumber: string; appliedCents: Cents }>> {
+  const open = await t.query<{ invoice_id: string; invoice_number: string; balance_cents: number; customer_id: string }>(
+    `SELECT l.invoice_id, l.invoice_number, l.balance_cents, l.customer_id
+     FROM invoice_ledger l JOIN invoices i ON i.id = l.invoice_id
+     WHERE l.customer_id = $1 AND NOT l.is_credit_note AND l.status <> 'Cancelled' AND l.balance_cents > 0
+     ORDER BY COALESCE(l.due_date, l.invoice_date), l.invoice_date, i.created_at`, [customerId],
+  );
+  const out: Array<{ invoiceNumber: string; appliedCents: Cents }> = [];
+  for (const inv of open) {
+    await t.query(`SELECT id FROM invoices WHERE id = $1 FOR UPDATE`, [inv.invoice_id]);
+    const pool = (await moneyOnAccount(t, customerId, inv.invoice_id, null)).filter((p) => !p.kept_for_other);
+    if (pool.length === 0) break;
+    const r = await putAgainstInvoice(t, actor, inv, inv.invoice_id, pool, num(inv.balance_cents));
+    if (r.appliedCents > 0) out.push({ invoiceNumber: inv.invoice_number, appliedCents: r.appliedCents });
+  }
+  return out;
+}
+
+/**
  * A newly raised invoice uses up money already on the customer's account
  * (Everton, 11 Oct 2026: money taken before delivery sits as credit and goes
  * against the invoice the moment it is raised; customers can prepay or

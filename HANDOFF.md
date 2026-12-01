@@ -3714,3 +3714,35 @@ far". Everton asked for an audit of the whole app and fixes.
 - **Re-audit:** no overlaps or spills at any width. Left as they are: wide
   tables that scroll sideways inside their own panel on tablets and phones
   (customers, materials, settlement, paper-sheet entry), as designed.
+
+## Replace QuickBooks balances from a reconciled list (30 Nov 2026, night)
+
+Everton reconciled Rubis and MOH in QuickBooks and ruled: **the reconciled
+QuickBooks open-invoice list replaces the QuickBooks lines brought across at
+go-live; invoices raised in the app since 23 Oct and payments stay as the app
+has them; disputes are sorted in QuickBooks.** The app could change or void a
+QuickBooks line but not add one or renumber one, so this tool does it.
+
+- **Where:** customer page › More › *Replace QuickBooks balances* (admins only,
+  not walk-ins). Choose the QuickBooks export (.xls as QuickBooks saves it,
+  .xlsx or .csv), set *As at* (defaults to the end of last month), **Check**,
+  then **Replace**.
+- **.xls:** `web/src/lib/xlsfile.ts` reads the old Excel format with no
+  library (compound file + BIFF8 records: text, numbers, formula results).
+  `readSheets()` now uses it instead of refusing .xls.
+- **The list:** `web/src/lib/qbOpenInvoices.ts` finds the heading row (Date,
+  No.), takes Invoice rows only; *Balance* is what is open, else *Amount*.
+  A list for a different customer name shows a warning.
+- **Server:** `api/src/services/openingreplace.ts`,
+  `POST /api/customers/:id/opening-balances/replace` `{ items, asOf, note, dryRun }`.
+  Each live opening line (QuickBooks line, no products) is kept, changed
+  (date/amount) or voided; list invoices with no `OB-<number>` line are added.
+  A line standing in for another number (e.g. OB-15346 carrying 15856) is
+  voided and the invoice comes in under its own number. A number used before
+  and voided comes in as `OB-<n>-2`. Payments and credit on lines that change
+  or go are taken off, then everything on the account goes on open invoices
+  oldest first (`applyOnAccountOldestFirst` in payments.ts; money taken with an
+  undelivered order is kept for it), then unused credit notes. Every step is
+  in the audit log; the customer gets one summary entry.
+- **Tests:** `api/test/openingreplace.test.ts` (the Rubis case, part-paid
+  15675, refusals), `web/test/qbopeninvoices.test.ts`. All 764 pass.
