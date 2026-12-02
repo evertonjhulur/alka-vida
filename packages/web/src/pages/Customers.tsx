@@ -122,7 +122,8 @@ export default function Customers({ session }: { session: Session }) {
           ? `, and their address is now a delivery address on ${keepName}'s account named "${goneName}"`
             + (r.moved.orders_to_their_address ? ` (${r.moved.orders_to_their_address} of their orders go there)` : '')
           : '')
-        + `. ${goneName} was deactivated, not deleted.${bottles}`);
+        + `. ${goneName} was deactivated, not deleted.${bottles}`
+        + (r.moved.login ? ` Their login moved across too: they now sign in to ${keepName}'s account.` : ''));
       setSurvivor(''); setMerged(''); setConfirmMerge(false); setKeepAddress(true);
       await load();
     } catch (e) {

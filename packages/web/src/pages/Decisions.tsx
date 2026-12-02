@@ -224,6 +224,13 @@ export default function Decisions({ session }: { session: Session }) {
       r.emailed ? 'They were emailed their delivery day.' : ''].filter(Boolean).join(' ');
   }, 'Could not set the zone');
 
+  // Same customer, signed up again under another email (2 Dec 2026): merged
+  // into the account they already had; their new login comes with it.
+  const linkTo = (c: Signup, d: { id: string; name: string }) => act(async () => {
+    await api.post('/api/customers/merge', { survivorId: d.id, mergedId: c.id, keepAddress: true });
+    return `${c.name}'s sign-up is now part of ${d.name}'s account. They sign in as they just did and see their history there.`;
+  }, 'Could not link them');
+
   const lookedAt = (c: Signup) => act(async () => {
     await api.post(`/api/signups/${c.id}/reviewed`);
     return `${c.name} marked as looked at.`;
@@ -263,7 +270,15 @@ export default function Decisions({ session }: { session: Session }) {
         {(c.duplicates?.length ?? 0) > 0 && (
           <div className="small" style={{ color: 'var(--warn)' }}>
             Same phone as {c.duplicates!.map((d, i) => <span key={d.id}>{i ? ', ' : ''}<Link to={`/customers/${d.id}`}>{d.name}</Link></span>)}.
-            If it is the same customer, merge them under Customers.
+            {isAdmin ? ' If it is the same customer, link them: this sign-up and its login go onto that account.' : ' If it is the same customer, ask an administrator to link them.'}
+            {isAdmin && (
+              <span className="row" style={{ gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
+                {c.duplicates!.map((d) => (
+                  <button key={d.id} type="button" className="approve-soft" disabled={busy} onClick={() => linkTo(c, d)}>
+                    Same customer: link to {d.name}</button>
+                ))}
+              </span>
+            )}
           </div>
         )}
       </div>

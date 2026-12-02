@@ -143,11 +143,13 @@ export interface SignupInput {
 }
 
 export type SignupResult = SessionOut & { customerId: string | null; existing: boolean; confirmSent: boolean };
+/** Their phone is on an existing customer: a link went to the email on file instead (2 Dec 2026). */
+export type LinkSent = { linkSent: true; sentTo: string };
 
 /** The last seven digits: 876-528-6112, (876) 5286112 and 5286112 are one phone. */
 const phoneKey = (p: string) => p.replace(/\D/g, '').slice(-7);
 
-export async function signUp(db: Db, input: SignupInput): Promise<SignupResult> {
+export async function signUp(db: Db, input: SignupInput & { notExisting?: boolean }): Promise<SignupResult | LinkSent> {
   const method = input.method === 'google' ? 'Google' : input.method === 'email' ? 'Email' : null;
   if (!method) throw new RuleViolation('choose Google or email to sign up');
 
@@ -212,6 +214,22 @@ export async function signUp(db: Db, input: SignupInput): Promise<SignupResult> 
     : [];
 
   const passwordHash = method === 'Email' ? await hashPassword(String(input.password)) : UNUSABLE_PASSWORD;
+
+  // Already a customer under another email (2 Dec 2026: Sharon Beckford,
+  // Atai Tenn and Yanik Redway were invited at Yahoo and signed up again with
+  // Gmail). One existing customer with this phone and an email on file: no
+  // second account. A link goes to that email; opening it puts this login on
+  // their account. Not linked on the phone alone, since anyone can type a
+  // phone number. "This isn't me" (notExisting) opens a new account, flagged
+  // for the office as before.
+  if (samePhone.length === 1 && !input.notExisting && mailConfigured()) {
+    const sent = await sendLinkRequest(db, samePhone[0], {
+      email, name: person, googleSub: google?.sub ?? null,
+      passwordHash: method === 'Email' ? passwordHash : null,
+    });
+    if (sent) return { linkSent: true, sentTo: sent };
+  }
+
   const created = await db.tx(async (t) => {
     const u = await t.one<{ id: string }>(
       `INSERT INTO users (email, name, password_hash, role, google_sub, email_confirmed_at)
@@ -327,4 +345,154 @@ export async function markSignupReviewed(db: Db, actor: Actor, customerId: strin
     if (!c) throw new RuleViolation('this new customer has already been looked at');
     await audit(t, actor, 'update', 'Customer', customerId, c.name, { newSignupLookedAt: true });
   });
+}
+
+/* ------------------------------------------------------------------ */
+/* Putting a new login on an existing customer (2 Dec 2026)            */
+/* ------------------------------------------------------------------ */
+
+const LINK_DAYS = 3;
+
+/** sh****1@yahoo.com: enough for them to know which address, not enough to give it away. */
+export function maskEmail(email: string): string {
+  const [user, domain] = email.trim().split('@');
+  if (!domain) return '***';
+  const shown = user.length <= 3 ? user.slice(0, 1) : user.slice(0, 2);
+  const last = user.length > 3 ? user.slice(-1) : '';
+  return `${shown}${'*'.repeat(Math.max(3, user.length - shown.length - last.length))}${last}@${domain}`;
+}
+
+/**
+ * A customer's login is replaced by another: the old one is switched off and
+ * its address freed (kept in the name, so the audit log still reads), so the
+ * customer has one way in - the one they are using now.
+ */
+export async function retireLogin(t: Queryable, userId: string): Promise<void> {
+  await t.query(
+    `UPDATE users SET active = false, google_sub = NULL,
+            email = email || ' (replaced ' || to_char(now() AT TIME ZONE 'America/Jamaica', 'YYYY-MM-DD') || ' ' || left(id::text, 8) || ')'
+     WHERE id = $1 AND role = 'customer'`, [userId]);
+}
+
+/**
+ * Their second email is kept too (Everton, 2 Dec 2026): saved as a copy
+ * address on the account, so invoices, statements and the automatic emails
+ * reach both. Not added when it is already the main email or a copy.
+ * Returns true when it was added.
+ */
+export async function keepSecondEmail(t: Queryable, customerId: string, email: string | null): Promise<boolean> {
+  const add = (email ?? '').trim();
+  if (!add.includes('@') || /@example\.com$/i.test(add)) return false;
+  const c = await t.maybeOne<{ email: string | null; cc_emails: string | null }>(
+    `SELECT email, cc_emails FROM customers WHERE id = $1`, [customerId]);
+  if (!c) return false;
+  const have = [c.email ?? '', ...(c.cc_emails ?? '').split(/[,;]/)].map((x) => x.trim().toLowerCase()).filter(Boolean);
+  if (have.includes(add.toLowerCase())) return false;
+  const list = [...(c.cc_emails ?? '').split(/[,;]/).map((x) => x.trim()).filter(Boolean), add];
+  await t.query(`UPDATE customers SET cc_emails = $2 WHERE id = $1`, [customerId, list.join(', ')]);
+  return true;
+}
+
+/**
+ * Emails a "use this login for your account" link to the customer's email on
+ * file. Returns the masked address it went to, or null when there is no
+ * email to send it to (or it could not be sent): the caller then carries on.
+ */
+async function sendLinkRequest(
+  db: Db, customerId: string,
+  login: { email: string; name: string; googleSub: string | null; passwordHash: string | null },
+): Promise<string | null> {
+  const c = await db.maybeOne<{ name: string; email: string | null; contact_person: string | null; account_type: string }>(
+    `SELECT name, email, contact_person, account_type FROM customers WHERE id = $1 AND active AND NOT is_walk_in`, [customerId]);
+  const to = (c?.email ?? '').trim();
+  // Blank, "No Email", or the upload's placeholder example@example.com: nobody to ask.
+  if (!c || !to.includes('@') || /@example\.com$/i.test(to)) return null;
+  if (to.toLowerCase() === login.email.toLowerCase()) return null;
+  // Three a day at most, so nobody can flood a customer's inbox with these.
+  const recent = await db.one<{ n: number }>(
+    `SELECT COUNT(*)::int AS n FROM account_link_requests
+     WHERE customer_id = $1 AND created_at > now() - interval '1 day'`, [customerId]);
+  if (recent.n >= 3) {
+    throw new RuleViolation(`You already have an account with us, and we've emailed a link to ${maskEmail(to)}. Please open it, or call us on ${PHONE}.`);
+  }
+  const token = randomBytes(32).toString('base64url');
+  await db.query(
+    `INSERT INTO account_link_requests (token_hash, customer_id, email, name, google_sub, password_hash, sent_to, expires_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7, now() + make_interval(days => $8))`,
+    [hashToken(token), customerId, login.email, login.name, login.googleSub, login.passwordHash, to, LINK_DAYS]);
+  const link = `${siteUrl()}/#/link-account?token=${token}`;
+  const how = login.googleSub ? `your Google account ${login.email}` : `${login.email} and the password you chose`;
+  const first = login.name.split(' ')[0];
+  try {
+    const mail = await customerEmail(db, customerId, null, {
+      preheader: 'Sign in to your Alka Vida account',
+      heading: 'You already have an account with us',
+      greeting: `Good day ${first},`,
+      intro: `Someone - we hope you - just tried to open a new Alka Vida account with this customer's phone number. `
+        + `You already have an account, with your orders, invoices and bottles on it. `
+        + `Tap below to sign in to it with ${how} from now on.\n\n`
+        + `If this wasn't you, ignore this email: nothing changes. The link works for ${LINK_DAYS} days.`,
+      button: { label: 'Yes, use it for my account', url: link },
+      outro: `If the button does not work, copy this into your browser:\n${link}`,
+    });
+    await sendMail({ to, subject: 'Sign in to your Alka Vida account', text: mail.text, html: mail.html });
+  } catch {
+    await db.query(`DELETE FROM account_link_requests WHERE token_hash = $1`, [hashToken(token)]);
+    return null;
+  }
+  await audit(db, { id: null as unknown as string, name: login.name, role: 'customer' }, 'update', 'Customer', customerId, c.name,
+    { linkEmailed: maskEmail(to), newLogin: login.email, via: login.googleSub ? 'Google' : 'Email' });
+  return maskEmail(to);
+}
+
+/**
+ * The link in that email: the login they signed up with becomes their
+ * account's login, and they are signed in. Null for a link that is not (or no
+ * longer) valid.
+ */
+export async function acceptLinkRequest(db: Db, token: string, remember = false): Promise<(SessionOut & { customerName: string }) | null> {
+  if (!token) return null;
+  const done = await db.tx(async (t) => {
+    const r = await t.maybeOne<{
+      id: string; customer_id: string; email: string; name: string; google_sub: string | null; password_hash: string | null;
+    }>(
+      `SELECT id, customer_id, email, name, google_sub, password_hash FROM account_link_requests
+       WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now() FOR UPDATE`, [hashToken(token)]);
+    if (!r) return null;
+    const c = await t.maybeOne<{ name: string; user_id: string | null }>(
+      `SELECT name, user_id FROM customers WHERE id = $1 AND active FOR UPDATE`, [r.customer_id]);
+    if (!c) throw new RuleViolation(`That account has changed since the link was sent. Call us on ${PHONE}.`);
+    await t.query(`UPDATE account_link_requests SET used_at = now() WHERE id = $1`, [r.id]);
+
+    const same = await t.maybeOne<{ id: string; active: boolean; on: string | null }>(
+      `SELECT u.id, u.active, (SELECT id FROM customers WHERE user_id = u.id LIMIT 1) AS on
+       FROM users u WHERE lower(u.email) = lower($1)
+          OR ($2::text IS NOT NULL AND u.google_sub = $2) LIMIT 1`, [r.email, r.google_sub]);
+    let userId: string;
+    if (same) {
+      // Their new login was made in the meantime (e.g. "This isn't me").
+      if (!same.active || (same.on && same.on !== r.customer_id)) {
+        throw new RuleViolation(`That email already signs in to another account. Call us on ${PHONE} and we'll sort it out.`);
+      }
+      userId = same.id;
+    } else {
+      userId = (await t.one<{ id: string }>(
+        `INSERT INTO users (email, name, password_hash, role, google_sub, email_confirmed_at)
+         VALUES ($1,$2,$3,'customer',$4,$5) RETURNING id`,
+        [r.email, r.name, r.password_hash ?? UNUSABLE_PASSWORD, r.google_sub,
+         r.google_sub ? new Date().toISOString() : null])).id;
+    }
+    if (c.user_id && c.user_id !== userId) {
+      await t.query(`UPDATE customers SET user_id = NULL WHERE id = $1`, [r.customer_id]);
+      await retireLogin(t, c.user_id);
+    }
+    await t.query(`UPDATE customers SET user_id = $2 WHERE id = $1`, [r.customer_id, userId]);
+    const kept = await keepSecondEmail(t, r.customer_id, r.email);
+    await audit(t, { id: userId, name: r.name, role: 'customer' }, 'update', 'Customer', r.customer_id, c.name,
+      { login: `now ${r.email} (${r.google_sub ? 'Google' : 'email and password'}), from the link emailed to the address on file`,
+        ...(kept ? { ccEmailAdded: r.email } : {}) });
+    return { userId, customerName: c.name };
+  });
+  if (!done) return null;
+  return { ...(await sessionFor(db, done.userId, remember)), customerName: done.customerName };
 }

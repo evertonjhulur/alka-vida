@@ -248,6 +248,8 @@ export async function buildServer(db: Db) {
     if (req.url.startsWith('/api/auth/google')) return;
     if (req.url.startsWith('/api/auth/signup')) return;
     if (req.url.startsWith('/api/auth/confirm-email')) return;
+    // The link emailed to an existing customer who signed up again (2 Dec 2026).
+    if (req.url.startsWith('/api/auth/link-account')) return;
     // Answering this is how the browser learns the server is out of date;
     // requiring a token would hide the very problem it exists to report.
     if (req.url.startsWith('/api/version')) return;
@@ -489,8 +491,19 @@ export async function buildServer(db: Db) {
       return reply.status(429).send({ error: 'Several accounts have just been opened from here. Please wait a few minutes, or call us.' });
     }
     const r = await signup.signUp(db, req.body as signup.SignupInput);
+    // Already a customer: a link went to the email on file, nobody is signed in.
+    if ('linkSent' in r) return { linkSent: true, sentTo: r.sentTo };
     reply.header('set-cookie', sessionCookie(req as never, r.token, r.ttl));
     return { session: r.session, existing: r.existing, confirmSent: r.confirmSent };
+  });
+
+  // PUBLIC. That link: their new login goes on their account and they are signed in.
+  app.post('/api/auth/link-account', async (req, reply) => {
+    const b = (req.body ?? {}) as { token?: string };
+    const r = await signup.acceptLinkRequest(db, String(b.token ?? ''), true);
+    if (!r) return { linked: false };
+    reply.header('set-cookie', sessionCookie(req as never, r.token, r.ttl));
+    return { linked: true, session: r.session, customerName: r.customerName };
   });
 
   // PUBLIC. The link in the confirm-your-email message.

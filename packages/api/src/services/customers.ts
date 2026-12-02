@@ -10,6 +10,7 @@ import { RuleViolation, composeAddress } from '@alka/shared';
 import { assertZoneUsable } from './zones.ts';
 import { productAvailableSql } from './brands.ts';
 import { looksLikeEmail, splitAddresses } from './compose.ts';
+import { keepSecondEmail, retireLogin } from './signup.ts';
 
 /**
  * Merge two customer records.
@@ -156,6 +157,26 @@ export async function mergeCustomers(
        WHERE m.customer_id = $2
          AND NOT EXISTS (SELECT 1 FROM customer_brands s WHERE s.customer_id = $1 AND s.brand_id = m.brand_id)
        RETURNING m.brand_id`, [args.survivorId, args.mergedId])).length;
+
+    // Their login comes too (2 Dec 2026): a customer who signed up again
+    // with another email (Sharon Beckford, Atai Tenn, Yanik Redway) keeps
+    // signing in the way they just did, now into the account with their
+    // history. The survivor's own login, if any, is switched off: one way in.
+    const logins = await t.one<{ s: string | null; m: string | null; m_role: string | null; s_role: string | null }>(
+      `SELECT s.user_id AS s, m.user_id AS m,
+              (SELECT role FROM users WHERE id = m.user_id) AS m_role,
+              (SELECT role FROM users WHERE id = s.user_id) AS s_role
+       FROM customers s CROSS JOIN customers m
+       WHERE s.id = $1 AND m.id = $2`, [args.survivorId, args.mergedId]);
+    if (logins.m && logins.m_role === 'customer' && (!logins.s || logins.s_role === 'customer')) {
+      await t.query(`UPDATE customers SET user_id = NULL WHERE id IN ($1, $2)`, [args.survivorId, args.mergedId]);
+      if (logins.s && logins.s !== logins.m) await retireLogin(t, logins.s);
+      await t.query(`UPDATE customers SET user_id = $2 WHERE id = $1`, [args.survivorId, logins.m]);
+      moved.login = 1;
+      // And their email is kept, as a copy address on the account.
+      const theirEmail = await t.maybeOne<{ email: string | null }>(`SELECT email FROM customers WHERE id = $1`, [args.mergedId]);
+      if (await keepSecondEmail(t, args.survivorId, theirEmail?.email ?? null)) moved.cc_email = 1;
+    }
 
     // Deactivated, not deleted. History stays; new orders cannot select it.
     await t.query(

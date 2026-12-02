@@ -47,6 +47,8 @@ export default function Register({ onSignedIn }: { onSignedIn: (s: Session) => v
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<{ name: string; confirmSent: boolean; existing: boolean } | null>(null);
+  /** Already a customer under another email: a link went to that one (2 Dec 2026). */
+  const [linkSent, setLinkSent] = useState<string | null>(null);
 
   useEffect(() => {
     api.get<{ zones: Zone[] }>('/api/public/site').then((s) => setZones(s.zones)).catch(() => {});
@@ -71,12 +73,13 @@ export default function Register({ onSignedIn }: { onSignedIn: (s: Session) => v
     } finally { setBusy(false); }
   }
 
-  async function submit(e: React.FormEvent) {
-    e.preventDefault();
+  async function submit(e: React.FormEvent | null, notExisting = false) {
+    e?.preventDefault();
     if (!f.zone) { setError('Choose your delivery area, or "Not sure".'); return; }
     setBusy(true); setError(null);
     try {
-      const r = await api.post<{ session: Session; existing: boolean; confirmSent: boolean }>('/api/auth/signup', {
+      const r = await api.post<{ session: Session; existing: boolean; confirmSent: boolean; linkSent?: boolean; sentTo?: string }>('/api/auth/signup', {
+        notExisting,
         method: via, credential: via === 'google' ? g?.credential : undefined,
         email: via === 'email' ? f.email : undefined, password: via === 'email' ? f.password : undefined,
         accountType: kind, businessName: kind === 'Corporate' ? f.businessName : null,
@@ -85,6 +88,8 @@ export default function Register({ onSignedIn }: { onSignedIn: (s: Session) => v
         zone: f.zone === NOT_SURE ? '' : f.zone,
         lat: pin?.lat ?? null, lng: pin?.lng ?? null, accuracyM: pin?.accuracyM ?? null,
       });
+      if (r.linkSent) { setLinkSent(r.sentTo ?? 'the email we have for you'); window.scrollTo(0, 0); return; }
+      setLinkSent(null);
       startedSession(r.session, onSignedIn);
       setDone({ name: f.firstName, confirmSent: r.confirmSent, existing: r.existing });
       window.scrollTo(0, 0);
@@ -105,6 +110,25 @@ export default function Register({ onSignedIn }: { onSignedIn: (s: Session) => v
       </main>
     </div>
   );
+
+  if (linkSent) {
+    return page(
+      <div className="auth-card center">
+        <h1 className="auth-h1">You already have an account with us</h1>
+        <p>Your phone number is on an Alka Vida account we already have, with your orders and bottles on it.
+          So we haven't made a new one. Instead, we've emailed a link to <b>{linkSent}</b>.</p>
+        <p>Open that email and tap <b>Yes, use it for my account</b>. From then on you sign in
+          {via === 'google' ? ' with this Google account' : ' with this email and password'}, straight into your account.
+          The link works for 3 days.</p>
+        <p className="small muted">Can't get into that email? Call us on 876-528-6112 and we'll link it for you.</p>
+        <div className="auth-actions">
+          <button type="button" className="auth-submit outline" disabled={busy} onClick={() => submit(null, true)}>
+            This isn't me: open a new account</button>
+        </div>
+        {error && <div className="notice error" role="alert">{error}</div>}
+      </div>,
+    );
+  }
 
   if (done) {
     return page(

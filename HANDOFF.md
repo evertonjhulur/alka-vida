@@ -3863,3 +3863,33 @@ What changed:
   result reads "It goes on their weekly invoice". Invoice page: More ›
   "Move to their weekly invoice…" with a panel saying what happens.
 - Tests: countercycle.test.ts (8). API 774, shared 80, web 19 all pass.
+
+## Existing customers who sign up again (2 Dec 2026)
+
+Why: Sharon Beckford, Atai Tenn (on file as "Laurence A. Tenn") and Yanik
+Redway were invited at their Yahoo address, pressed "Continue with Google"
+with a Gmail the app did not know, and each got a second account. Same phone
+in every case. Everton: catch it at sign-up, fix the three, and keep the
+second email.
+
+What changed:
+- Sign-up (signup.ts signUp): when the phone (last 7 digits) is on exactly one
+  existing customer with a real email (not blank, "No Email" or
+  example@example.com), no account is made. A link (3 days, at most 3 a day
+  per customer) goes to the email on file; the response is { linkSent,
+  sentTo: masked }. The pending login (email + Google sub, or email + hashed
+  password) waits in account_link_requests (migration 053). "This isn't me"
+  resends with notExisting: true and opens a new, flagged account as before.
+- POST /api/auth/link-account (public) - acceptLinkRequest: makes the login,
+  switches off the account's old login (retireLogin: inactive, google_sub
+  cleared, email renamed "... (replaced YYYY-MM-DD xxxxxxxx)"), puts the new
+  one on the customer, keeps the second email as a copy address
+  (keepSecondEmail -> customers.cc_emails, so invoices, statements and
+  automatic emails reach both), audits, signs them in. Page #/link-account.
+- mergeCustomers: the duplicate's customer login now moves to the survivor
+  (survivor's own login retired), and the duplicate's email is kept as a copy
+  address (moved.login, moved.cc_email). Needs a decision > New customer:
+  "Same customer: link to <name>" for each same-phone match (admin), which is
+  that merge with keepAddress.
+- Register page: "You already have an account with us" step.
+- Tests: accountlink.test.ts (8). API 788 + shared 80 + web 19 all pass.
