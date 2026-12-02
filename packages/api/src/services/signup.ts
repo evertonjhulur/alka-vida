@@ -29,7 +29,7 @@ import { checkApplicant, publicPin, type AccountType } from './registration.ts';
 import { UNUSABLE_PASSWORD } from './invitations.ts';
 import { mailConfigured, sendMail } from './documents.ts';
 import { customerEmail } from './emailkit.ts';
-import { hashPassword, signToken, SESSION_TTL_SECONDS, type Session } from '../lib/auth.ts';
+import { DEFAULT_ACCOUNT_SQL, hashPassword, signToken, SESSION_TTL_SECONDS, type Session } from '../lib/auth.ts';
 import { verifyGoogleToken, type GoogleProfile } from '../lib/google.ts';
 import { composeAddress, RuleViolation } from '@alka/shared';
 
@@ -45,8 +45,7 @@ const hashToken = (token: string) => createHash('sha256').update(token).digest('
 async function sessionFor(db: Queryable, userId: string, remember = false): Promise<SessionOut> {
   const u = await db.one<{ id: string; name: string; role: Session['role'] }>(
     `SELECT id, name, role FROM users WHERE id = $1`, [userId]);
-  const c = await db.maybeOne<{ id: string }>(
-    `SELECT id FROM customers WHERE user_id = $1 AND active LIMIT 1`, [userId]);
+  const c = await db.maybeOne<{ id: string }>(DEFAULT_ACCOUNT_SQL, [userId]);
   await db.query(`UPDATE users SET last_login_at = now() WHERE id = $1`, [userId]);
   const session = { id: u.id, name: u.name, role: u.role, customerId: c?.id ?? null };
   const ttl = remember && u.role === 'customer' ? REMEMBER_TTL_SECONDS : SESSION_TTL_SECONDS;
@@ -207,11 +206,16 @@ export async function signUp(db: Db, input: SignupInput & { notExisting?: boolea
     `SELECT id FROM price_tiers WHERE lower(name) = lower($1)`, [a.accountType === 'Corporate' ? 'Corporate' : 'Retail']);
 
   const key = phoneKey(a.phone);
-  const samePhone = key.length === 7
-    ? (await db.query<{ id: string }>(
-      `SELECT id FROM customers WHERE active AND NOT is_walk_in
-         AND right(regexp_replace(coalesce(phone, ''), '[^0-9]', '', 'g'), 7) = $1`, [key])).map((r) => r.id)
+  const phoneMatches = key.length === 7
+    ? await db.query<{ id: string; account_type: string }>(
+      `SELECT id, account_type FROM customers WHERE active AND NOT is_walk_in
+         AND right(regexp_replace(coalesce(phone, ''), '[^0-9]', '', 'g'), 7) = $1`, [key])
     : [];
+  const samePhone = phoneMatches.map((r) => r.id);
+  // Same kind only (2 Dec 2026): a home sign-up whose phone is on a company
+  // account is most likely its contact person opening their own account, so
+  // it is made (and flagged), not sent to the company's email.
+  const sameKind = phoneMatches.filter((r) => r.account_type === a.accountType).map((r) => r.id);
 
   const passwordHash = method === 'Email' ? await hashPassword(String(input.password)) : UNUSABLE_PASSWORD;
 
@@ -222,8 +226,8 @@ export async function signUp(db: Db, input: SignupInput & { notExisting?: boolea
   // their account. Not linked on the phone alone, since anyone can type a
   // phone number. "This isn't me" (notExisting) opens a new account, flagged
   // for the office as before.
-  if (samePhone.length === 1 && !input.notExisting && mailConfigured()) {
-    const sent = await sendLinkRequest(db, samePhone[0], {
+  if (samePhone.length === 1 && sameKind.length === 1 && !input.notExisting && mailConfigured()) {
+    const sent = await sendLinkRequest(db, sameKind[0], {
       email, name: person, googleSub: google?.sub ?? null,
       passwordHash: method === 'Email' ? passwordHash : null,
     });
@@ -317,12 +321,13 @@ export async function listSignups(db: Db, actor: Actor) {
     id: string; name: string; account_type: string; contact_person: string | null; email: string | null;
     phone: string | null; delivery_address: string | null; delivery_zone: string | null; delivery_days: string[];
     tier_name: string | null; signup_method: string; signed_up_at: string; email_confirmed: boolean;
-    lat: number | null; lng: number | null; duplicates: Array<{ id: string; name: string; phone: string | null }> | null;
+    lat: number | null; lng: number | null;
+    duplicates: Array<{ id: string; name: string; phone: string | null; account_type: string }> | null;
   }>(
     `SELECT c.id, c.name, c.account_type, c.contact_person, c.email, c.phone, c.delivery_address,
             c.delivery_zone, c.delivery_days, t.name AS tier_name, c.signup_method, c.signed_up_at,
             (u.email_confirmed_at IS NOT NULL) AS email_confirmed, c.lat, c.lng,
-            (SELECT json_agg(json_build_object('id', d.id, 'name', d.name, 'phone', d.phone))
+            (SELECT json_agg(json_build_object('id', d.id, 'name', d.name, 'phone', d.phone, 'account_type', d.account_type))
                FROM customers d WHERE d.id = ANY(c.possible_duplicates)) AS duplicates
      FROM customers c
      LEFT JOIN price_tiers t ON t.id = c.price_tier_id

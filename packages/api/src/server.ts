@@ -37,6 +37,7 @@ import * as creditapply from './services/creditapply.ts';
 import * as splittransfer from './services/splittransfer.ts';
 import * as ledger from './services/ledger.ts';
 import * as customers from './services/customers.ts';
+import * as subaccounts from './services/access.ts';
 import * as approvals from './services/approvals.ts';
 import * as inventory from './services/inventory.ts';
 import * as reports from './services/reports.ts';
@@ -314,7 +315,41 @@ export async function buildServer(db: Db) {
     // "Can also drive" (18 Nov 2026) comes from the database, not the token,
     // so ticking it takes effect on the next request.
     req.session = { ...session, canDrive };
+
+    // Sub-accounts (2 Dec 2026): a portal login's account, and what it may do
+    // there, come from the database on every request, so removing someone or
+    // changing their access takes effect on the next thing they touch.
+    if (session.role === 'customer') {
+      const mine = await subaccounts.accountsFor(db, session.id);
+      const here = mine.find((a) => a.customerId === session.customerId) ?? mine[0] ?? null;
+      if (!here && !req.url.startsWith('/api/auth/')) {
+        return reply.status(401).send({ error: 'You no longer have access to this account. Speak to the office.' });
+      }
+      req.session = {
+        ...req.session, customerId: here?.customerId ?? null, accessLevel: here?.level ?? null,
+        isMain: !!here?.isMain, accountCount: mine.length, accountType: here?.accountType ?? null,
+      };
+      // Orders only: no invoices, statements, payments or account details.
+      if (here?.level === 'Orders' && ordersOnlyRefused(req.url, req.method)) {
+        return reply.status(403).send({ error: 'Your access to this account is for ordering only. Ask the main contact if you need more.' });
+      }
+    }
   });
+
+  /**
+   * What an Orders-only login may not open (2 Dec 2026): money matters, and
+   * changing the account's details. Reading the profile and addresses stays
+   * open, since placing an order needs them.
+   */
+  const ORDERS_ONLY_BLOCKED: Array<{ re: RegExp; writesOnly?: boolean }> = [
+    { re: /^\/api\/invoices/ }, { re: /^\/api\/portal\/invoices/ }, { re: /^\/api\/customers\/[^/]+\/statement/ },
+    { re: /^\/api\/payments/ }, { re: /^\/api\/receipts/ }, { re: /^\/api\/credit-notes/ },
+    { re: /^\/api\/quotations/ }, { re: /^\/api\/portal\/quotations/ },
+    { re: /^\/api\/portal\/people/, writesOnly: true },
+    { re: /^\/api\/portal\/profile/, writesOnly: true }, { re: /^\/api\/portal\/addresses/, writesOnly: true },
+  ];
+  const ordersOnlyRefused = (url: string, method: string) =>
+    ORDERS_ONLY_BLOCKED.some((b) => b.re.test(url) && (!b.writesOnly || !['GET', 'HEAD'].includes(method)));
 
   const actorOf = (req: { session?: Session }): Actor => {
     const s = req.session!;
@@ -510,6 +545,60 @@ export async function buildServer(db: Db) {
   app.post('/api/auth/confirm-email', async (req) => {
     const b = (req.body ?? {}) as { token?: string };
     return { confirmed: await signup.confirmEmail(db, String(b.token ?? '')) };
+  });
+
+  /* ---------------- sub-accounts (2 Dec 2026) ---------------- */
+
+  const withAccount = (req: { session?: Session }) => ({ ...actorOf(req), customerId: req.session!.customerId });
+
+  // The accounts this portal login can open, for the switcher.
+  app.get('/api/portal/accounts', { preHandler: allow('customer') }, async (req) => ({
+    current: req.session!.customerId, accounts: await subaccounts.accountsFor(db, req.session!.id),
+  }));
+
+  // Switch to another of their accounts: a new sign-in for the same person.
+  app.post('/api/portal/switch', { preHandler: allow('customer') }, async (req, reply) => {
+    const s = req.session!;
+    const want = String(((req.body ?? {}) as { customerId?: string }).customerId ?? '');
+    const a = await subaccounts.accessOn(db, s.id, want);
+    if (!a) throw new ForbiddenError('you do not have access to that account');
+    const { exp, ...rest } = s;
+    const ttl = Math.max(60, exp - Math.floor(Date.now() / 1000));
+    const session = { ...rest, customerId: a.customerId, accessLevel: a.level, isMain: a.isMain, accountType: a.accountType };
+    reply.header('set-cookie', sessionCookie(req as never, signToken(session, ttl), ttl));
+    return { session };
+  });
+
+  // The people on their own account: anyone there may see them; the main
+  // contact of a company account adds, changes and removes.
+  app.get('/api/portal/people', { preHandler: allow('customer') },
+    async (req) => subaccounts.listPeople(db, withAccount(req), req.session!.customerId!));
+  app.post('/api/portal/people', { preHandler: allow('customer') },
+    async (req) => subaccounts.addPerson(db, withAccount(req), req.session!.customerId!, req.body as never));
+  app.patch('/api/portal/people/:accessId', { preHandler: allow('customer') }, async (req) => {
+    await subaccounts.changeLevel(db, withAccount(req), req.session!.customerId!,
+      (req.params as { accessId: string }).accessId, String(((req.body ?? {}) as { level?: string }).level));
+    return { ok: true };
+  });
+  app.delete('/api/portal/people/:accessId', { preHandler: allow('customer') }, async (req) => {
+    await subaccounts.removePerson(db, withAccount(req), req.session!.customerId!, (req.params as { accessId: string }).accessId);
+    return { ok: true };
+  });
+
+  // The office: the same, on any customer's page.
+  app.get('/api/customers/:id/people', { preHandler: allow('admin', 'user') },
+    async (req) => subaccounts.listPeople(db, actorOf(req), (req.params as { id: string }).id));
+  app.post('/api/customers/:id/people', { preHandler: allow('admin', 'user') },
+    async (req) => subaccounts.addPerson(db, actorOf(req), (req.params as { id: string }).id, req.body as never));
+  app.patch('/api/customers/:id/people/:accessId', { preHandler: allow('admin', 'user') }, async (req) => {
+    const p = req.params as { id: string; accessId: string };
+    await subaccounts.changeLevel(db, actorOf(req), p.id, p.accessId, String(((req.body ?? {}) as { level?: string }).level));
+    return { ok: true };
+  });
+  app.delete('/api/customers/:id/people/:accessId', { preHandler: allow('admin', 'user') }, async (req) => {
+    const p = req.params as { id: string; accessId: string };
+    await subaccounts.removePerson(db, actorOf(req), p.id, p.accessId);
+    return { ok: true };
   });
 
   // The office: new customers who opened their own accounts, to look at.

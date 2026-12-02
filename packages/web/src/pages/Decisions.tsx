@@ -39,7 +39,7 @@ interface Signup {
   id: string; name: string; account_type: string; contact_person: string | null; email: string | null;
   phone: string | null; delivery_address: string | null; delivery_zone: string | null; delivery_days: string[];
   tier_name: string | null; signup_method: string; signed_up_at: string; email_confirmed: boolean;
-  lat: number | null; lng: number | null; duplicates: Array<{ id: string; name: string; phone: string | null }> | null;
+  lat: number | null; lng: number | null; duplicates: Array<{ id: string; name: string; phone: string | null; account_type?: string }> | null;
 }
 interface Tier { id: string; name: string }
 interface Zone { id: string; name: string; covers: string | null; retired_at: string | null }
@@ -269,8 +269,11 @@ export default function Decisions({ session }: { session: Session }) {
         )}
         {(c.duplicates?.length ?? 0) > 0 && (
           <div className="small" style={{ color: 'var(--warn)' }}>
-            Same phone as {c.duplicates!.map((d, i) => <span key={d.id}>{i ? ', ' : ''}<Link to={`/customers/${d.id}`}>{d.name}</Link></span>)}.
-            {isAdmin ? ' If it is the same customer, link them: this sign-up and its login go onto that account.' : ' If it is the same customer, ask an administrator to link them.'}
+            Same phone as {c.duplicates!.map((d, i) => <span key={d.id}>{i ? ', ' : ''}<Link to={`/customers/${d.id}`}>{d.name}</Link>
+              {d.account_type && d.account_type !== c.account_type ? (d.account_type === 'Corporate' ? ' (a business)' : ' (a home)') : ''}</span>)}.
+            {c.duplicates!.every((d) => d.account_type && d.account_type !== c.account_type)
+              ? ` Probably ${c.account_type === 'Individual' ? "that business's contact person opening their own account" : 'someone from that home opening a business account'}: usually fine as it is.`
+              : isAdmin ? ' If it is the same customer, link them: this sign-up and its login go onto that account.' : ' If it is the same customer, ask an administrator to link them.'}
             {isAdmin && (
               <span className="row" style={{ gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
                 {c.duplicates!.map((d) => (

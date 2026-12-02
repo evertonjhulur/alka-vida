@@ -123,7 +123,7 @@ export default function Register({ onSignedIn }: { onSignedIn: (s: Session) => v
         <p className="small muted">Can't get into that email? Call us on 876-528-6112 and we'll link it for you.</p>
         <div className="auth-actions">
           <button type="button" className="auth-submit outline" disabled={busy} onClick={() => submit(null, true)}>
-            This isn't me: open a new account</button>
+            This is a different account (e.g. my personal one): open it</button>
         </div>
         {error && <div className="notice error" role="alert">{error}</div>}
       </div>,

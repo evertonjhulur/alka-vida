@@ -9,7 +9,18 @@ export interface Session {
   customerId: string | null;
   /** Office/admin login ticked "Can also drive" (18 Nov 2026): gets My route. */
   canDrive?: boolean;
+  /**
+   * A portal login (sub-accounts, 2 Dec 2026): what it may do on the account
+   * it is in, whether it is the main contact, how many accounts it can open.
+   */
+  accessLevel?: 'Full' | 'Orders' | null;
+  isMain?: boolean;
+  accountCount?: number;
+  accountType?: string | null;
 }
+
+/** A portal login that may see money matters (invoices, statements, payments). */
+export const seesMoney = (s: Session | null | undefined) => !s || s.role !== 'customer' || s.accessLevel !== 'Orders';
 
 /** Can this login do the driver's part of a round? */
 export const drives = (s: Session | null | undefined) =>

@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import {
   HashRouter, Link, Routes, Route, NavLink, Navigate, useNavigate, useLocation,
 } from 'react-router-dom';
-import { api, drives, getSession, setSession as keepSession, takeReturnPath, type Session, type Role } from './lib/api';
+import { api, drives, seesMoney, getSession, setSession as keepSession, takeReturnPath, type Session, type Role } from './lib/api';
 
 import Login from './pages/Login';
 import PublicSite, { SITE_PATHS } from './site/Site';
@@ -73,6 +73,8 @@ interface NavItem {
   to: string;
   label: string;
   roles: Role[];
+  /** Hidden from a portal login with Orders-only access (2 Dec 2026). */
+  money?: boolean;
   /** The menu section it sits under: Sales, Deliveries, Money... */
   section?: string;
   /**
@@ -148,8 +150,8 @@ const NAV: NavItem[] = [
   { to: '/portal/order', label: 'Place an order', roles: ['customer'] },
   // Order History: orders and standing orders in one place (15 Oct 2026).
   { to: '/portal/orders', label: 'Order History', roles: ['customer'], also: ['/portal/standing', '/portal/repeats'] },
-  { to: '/portal/account', label: 'Statements & invoices', roles: ['customer'], also: ['/portal/invoices'] },
-  { to: '/portal/quotes', label: 'Quotes', roles: ['customer'] },
+  { to: '/portal/account', label: 'Statements & invoices', roles: ['customer'], also: ['/portal/invoices'], money: true },
+  { to: '/portal/quotes', label: 'Quotes', roles: ['customer'], money: true },
   { to: '/portal/profile', label: 'My profile', roles: ['customer'] },
 
   // Everybody's own password; with Sign out, not in any section.
@@ -183,6 +185,7 @@ function exactMatch(to: string): boolean {
 function Shell({ session }: { session: Session }) {
   const navigate = useNavigate();
   const items = NAV.filter((n) => n.roles.includes(session.role) || (n.drivers && drives(session)))
+    .filter((n) => !n.money || seesMoney(session))
     // A driver login's menu stays as it was: no section heading over My route.
     .map((n) => (session.role === 'driver' && n.section ? { ...n, section: undefined } : n));
   const listed = items.filter((n) => !n.placement);
@@ -520,8 +523,15 @@ export default function App() {
     api.get<Session | null>('/api/auth/me').then((me) => {
       if (!me || me.id !== sessionId) return;
       setSession((s) => {
-        if (!s || !!s.canDrive === !!me.canDrive) return s;
-        const next = { ...s, canDrive: !!me.canDrive };
+        if (!s) return s;
+        // A portal login's account and access come from the server too
+        // (sub-accounts, 2 Dec 2026), so a change shows without signing in again.
+        const same = !!s.canDrive === !!me.canDrive && s.customerId === me.customerId
+          && s.accessLevel === me.accessLevel && !!s.isMain === !!me.isMain
+          && s.accountCount === me.accountCount && s.accountType === me.accountType;
+        if (same) return s;
+        const next = { ...s, canDrive: !!me.canDrive, customerId: me.customerId, accessLevel: me.accessLevel,
+          isMain: me.isMain, accountCount: me.accountCount, accountType: me.accountType };
         keepSession(next);
         return next;
       });

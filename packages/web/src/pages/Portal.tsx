@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { api, download, openPdf, type Session } from '../lib/api';
+import { api, download, openPdf, seesMoney, type Session } from '../lib/api';
+import AccountSwitcher from '../components/AccountSwitcher';
+import PeoplePanel from '../components/PeoplePanel';
 import { money, statusTone, todayInJamaica, when } from '../lib/format';
 import { StatementView } from './Statement';
 import { ask } from '../components/Dialog';
@@ -358,8 +360,10 @@ export default function Portal({ session }: { session: Session }) {
     <>
       {/* Order History heads itself, as a shop's order history does (15 Oct 2026). */}
       {tab !== 'orders' && tab !== 'repeats' && (
-        <h1>{tab === 'home' && profile ? `Welcome, ${profile.contact_person || profile.name}` : 'My account'}</h1>
+        <h1>{tab === 'home' && profile ? `Welcome, ${session.isMain === false ? session.name.split(' ')[0] : (profile.contact_person || profile.name)}` : 'My account'}</h1>
       )}
+      {/* One person, several accounts (2 Dec 2026): which one they are in, and a switch. */}
+      <AccountSwitcher session={session} />
 
       {error && <div className="notice error">{error}</div>}
       {placed && <div className="notice ok">{placed}</div>}
@@ -433,10 +437,12 @@ export default function Portal({ session }: { session: Session }) {
                 Same-day delivery: order by {cutoff}. After that we check with you before it goes out.
               </p>
             </section>
-            <section className="panel">
-              <h2 style={{ marginTop: 0 }}>Your account</h2>
-              {positionFigures()}
-            </section>
+            {seesMoney(session) && (
+              <section className="panel">
+                <h2 style={{ marginTop: 0 }}>Your account</h2>
+                {positionFigures()}
+              </section>
+            )}
           </div>
         </>
       )}
@@ -621,7 +627,10 @@ export default function Portal({ session }: { session: Session }) {
 
       {(tab === 'orders' || tab === 'repeats') && <OrderHistory start={historyStart} />}
 
-      {tab === 'quotes' && (
+      {(tab === 'account' || tab === 'quotes') && !seesMoney(session) && (
+        <div className="notice">Your access to this account is for ordering only. Ask the main contact if you need to see invoices, statements or quotes.</div>
+      )}
+      {tab === 'quotes' && seesMoney(session) && (
         <div className="panel phone-cards">
           <h2 style={{ marginTop: 0 }}>Quotes from us</h2>
           <table>
@@ -655,7 +664,7 @@ export default function Portal({ session }: { session: Session }) {
         </div>
       )}
 
-      {tab === 'account' && (
+      {tab === 'account' && seesMoney(session) && (
         <>
           {positionFigures()}
           <div className="panel phone-cards">
@@ -712,6 +721,7 @@ export default function Portal({ session }: { session: Session }) {
         <>
           <form className="panel" onSubmit={saveProfile}>
             <h2 style={{ marginTop: 0 }}>My details</h2>
+            {!seesMoney(session) && <p className="notice small">Your access is for ordering only, so only the main contact can change these details.</p>}
             <p className="muted small" style={{ marginTop: 0 }}>
               {profile.name} · {profile.email}. To change the account name or email, please call us.
             </p>
@@ -825,6 +835,12 @@ export default function Portal({ session }: { session: Session }) {
               </div>
             ))}
           </div>
+          {/* Sub-accounts (2 Dec 2026): who else signs in to this account. */}
+          <PeoplePanel base="/api/portal/people"
+                       canManage={!!session.isMain && session.accountType === 'Corporate'}
+                       note={session.isMain && session.accountType === 'Corporate'
+                         ? 'Add colleagues who order for the company, and choose what each can see.'
+                         : session.isMain ? 'To add someone to a home account, please call us.' : undefined} />
         </>
       )}
     </>

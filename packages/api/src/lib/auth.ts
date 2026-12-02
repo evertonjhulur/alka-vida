@@ -39,8 +39,24 @@ export async function verifyPassword(password: string, stored: string): Promise<
 export interface Session extends Actor {
   /** Set for a portal login, so a customer only ever sees their own records. */
   customerId: string | null;
+  /**
+   * Sub-accounts (2 Dec 2026), for a portal login: what they may do on the
+   * account they are in, whether they are its main contact, and how many
+   * accounts they can switch between. Read from the database on every
+   * request, so a change or a removal takes effect at once.
+   */
+  accessLevel?: 'Full' | 'Orders' | null;
+  isMain?: boolean;
+  accountCount?: number;
+  accountType?: string | null;
   exp: number;
 }
+
+/** A customer login's first account: main contact first, then the oldest access. */
+export const DEFAULT_ACCOUNT_SQL =
+  `SELECT a.customer_id AS id FROM account_access a JOIN customers c ON c.id = a.customer_id
+   WHERE a.user_id = $1 AND a.removed_at IS NULL AND c.active
+   ORDER BY a.is_main DESC, a.added_at LIMIT 1`;
 
 /**
  * The key every token is signed with, loaded once at startup.
@@ -188,9 +204,9 @@ export async function login(
   if (!user || !user.active) return null;
   if (!(await verifyPassword(password, user.password_hash))) return null;
 
-  const customer = await db.maybeOne<{ id: string }>(
-    `SELECT id FROM customers WHERE user_id = $1 AND active LIMIT 1`, [user.id],
-  );
+  // The account they open on (2 Dec 2026: a login may open several): the one
+  // they are the main contact of, else the first they were given.
+  const customer = await db.maybeOne<{ id: string }>(DEFAULT_ACCOUNT_SQL, [user.id]);
 
   // So an administrator reviewing access can tell a live account from one
   // nobody has touched since it was created.

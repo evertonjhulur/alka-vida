@@ -1,3 +1,4 @@
+import PeoplePanel from '../components/PeoplePanel';
 import ComplimentaryPanel from '../components/ComplimentaryPanel';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
@@ -174,6 +175,7 @@ const PARTS = [
   ['billing', 'Billing'],
   ['emails', 'Emails'],
   ['addresses', 'Addresses'],
+  ['people', 'People & logins'],
   ['products', 'Products & prices'],
 ] as const;
 type Part = (typeof PARTS)[number][0];
@@ -1465,6 +1467,10 @@ export default function CustomerRecord({ session }: { session: Session }) {
               <AddressesPanel customerId={c.id} />
               <LocationPinsPanel customerId={c.id} />
             </>
+          ) : part === 'people' ? (
+            // Sub-accounts (2 Dec 2026): who signs in to this account, and what each can see.
+            <PeoplePanel base={`/api/customers/${c.id}/people`} canManage
+                         note="Full: orders, invoices, statements and payments. Orders only: place and follow orders. The main contact is the account's own login." />
           ) : part === 'products' ? (
             <>
               <BrandsPanel customerId={c.id} onSaved={() => setBrandsSaved((n) => n + 1)} />

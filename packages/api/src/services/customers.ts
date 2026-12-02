@@ -11,6 +11,7 @@ import { assertZoneUsable } from './zones.ts';
 import { productAvailableSql } from './brands.ts';
 import { looksLikeEmail, splitAddresses } from './compose.ts';
 import { keepSecondEmail, retireLogin } from './signup.ts';
+import { moveAccessOnMerge } from './access.ts';
 
 /**
  * Merge two customer records.
@@ -177,6 +178,10 @@ export async function mergeCustomers(
       const theirEmail = await t.maybeOne<{ email: string | null }>(`SELECT email FROM customers WHERE id = $1`, [args.mergedId]);
       if (await keepSecondEmail(t, args.survivorId, theirEmail?.email ?? null)) moved.cc_email = 1;
     }
+
+    // Colleagues given access to the duplicate come across too (2 Dec 2026).
+    const people = await moveAccessOnMerge(t, args.survivorId, args.mergedId);
+    if (people) moved.people = people;
 
     // Deactivated, not deleted. History stays; new orders cannot select it.
     await t.query(

@@ -184,7 +184,20 @@ export async function sendOrderPlacedEmail(
     outro: (o.empties_expected != null ? `Empties to be returned: ${o.empties_expected}` : '')
       + (screen ? '' : `${o.empties_expected != null ? '\n\n' : ''}The invoice is made out from what is actually delivered.`) || undefined,
   });
-  const r = await sendLogged(db, 'OrderPlaced', o.order_number, o.customer_id, screen && screen.to.length > 1 ? screen.to : (screen ? screen.to[0] : to),
+  // Placed by a colleague on the account (sub-accounts, 2 Dec 2026): they get
+  // the confirmation too, as well as the account's own email.
+  let recipients: string | string[] = screen && screen.to.length > 1 ? screen.to : (screen ? screen.to[0] : to);
+  if (!screen && !opts.to) {
+    const placer = await db.maybeOne<{ email: string }>(
+      `SELECT u.email FROM audit_log a JOIN users u ON u.id = a.user_id
+       WHERE a.entity_type = 'CustomerOrder' AND a.entity_id = $1 AND a.action = 'create' AND u.role = 'customer'
+       ORDER BY a.ts LIMIT 1`, [orderId]).catch(() => null);
+    const copies = (await savedCopies(db, o.customer_id).catch(() => [] as string[])).map((x) => x.toLowerCase());
+    if (placer?.email && placer.email.toLowerCase() !== to.toLowerCase() && !copies.includes(placer.email.toLowerCase())) {
+      recipients = [to, placer.email];
+    }
+  }
+  const r = await sendLogged(db, 'OrderPlaced', o.order_number, o.customer_id, recipients,
     screen ? screen.subject : `Alka Vida order ${o.order_number} received`, mail,
     manual ? 'order confirmation, sent by hand' : 'order confirmation', screen?.extra, screen);
   return { ...r, sentTo: to };

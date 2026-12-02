@@ -67,7 +67,8 @@ export function registerFeedbackRoutes(
        ORDER BY o.requested_delivery_date NULLS LAST, o.created_at LIMIT 1`, [customerId],
     );
     return {
-      position: await accountPosition(db, customerId),
+      // Orders only (2 Dec 2026): no balances.
+      position: (req as Req).session?.accessLevel === 'Orders' ? null : await accountPosition(db, customerId),
       news: await messaging.listNews(db, { live: true }),
       whatsapp: await messaging.businessWhatsapp(db),
       cutoff: (await getSetting(db, 'same_day_cutoff', '10:00')).trim() || '10:00',
@@ -75,7 +76,11 @@ export function registerFeedbackRoutes(
     };
   });
 
-  app.get('/api/portal/profile', customerOnly, async (req) => portal.getMyProfile(db, me(req as Req)));
+  app.get('/api/portal/profile', customerOnly, async (req) => {
+    const p = await portal.getMyProfile(db, me(req as Req));
+    // Orders only (2 Dec 2026): no balances.
+    return (req as Req).session?.accessLevel === 'Orders' ? { ...p, position: null } : p;
+  });
 
   // The customer's delivery days for an address, and the next few dates on
   // them (15 Oct 2026): the portal offers only these; another day is a request.

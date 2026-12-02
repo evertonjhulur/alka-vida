@@ -3893,3 +3893,48 @@ What changed:
   that merge with keepAddress.
 - Register page: "You already have an account with us" step.
 - Tests: accountlink.test.ts (8). API 788 + shared 80 + web 19 all pass.
+- Same kind only (Everton, 2 Dec 2026, later): the email link is sent only when
+  the one phone match is the same kind as the sign-up (home <-> Individual,
+  business <-> Corporate). A home sign-up whose phone is on a company is most
+  likely its contact person: their own account is made and flagged; Needs a
+  decision says so ("(a business) ... probably that business's contact person").
+  Register button now reads "This is a different account (e.g. my personal
+  one): open it". listSignups duplicates carry account_type. API tests 789.
+
+## Sub-accounts, phase 1 (2 Dec 2026) - built for him to test locally first
+
+His rulings: the office and a company's main contact add colleagues and set
+their access; locations stay open (some pay per location, some consolidate;
+what matters is activity and statements by location - phase 2); removing
+someone keeps their past orders on the account; phase 1 first. "Build and let
+me test before trying to deploy."
+
+What changed:
+- Migration 054: account_access (customer_id, user_id, level Full|Orders,
+  is_main, added/removed by/at). Backfilled from customers.user_id (Full,
+  main). A trigger keeps it in step whenever customers.user_id changes, so
+  invitations, Forgot password, Google sign-in, sign-up links and merges need
+  no change.
+- services/access.ts: accountsFor, accessOn, listPeople, addPerson (finds or
+  makes the customer login; a new one gets a 7-day set-password link by
+  email, an existing one a "you've been added" email), changeLevel,
+  removePerson (soft), moveAccessOnMerge. The office may manage any account;
+  a customer only as main contact of a Corporate account. Main contact can't
+  be removed or downgraded.
+- Sign-in (lib/auth login, signup sessionFor) opens on DEFAULT_ACCOUNT_SQL:
+  main contact first, then oldest access.
+- server.ts request hook, customer role: account and level read from
+  account_access on every request (removal = 401 next request; level change
+  immediate). Session gains accessLevel, isMain, accountCount, accountType.
+  Orders-only is refused (403) invoices, statements, payments, receipts,
+  credit notes, quotations, and changing profile/addresses/people; portal
+  home and profile return position null.
+- Routes: GET /api/portal/accounts, POST /api/portal/switch (new cookie, same
+  expiry), /api/portal/people (GET; POST/PATCH/DELETE main contact),
+  /api/customers/:id/people (office).
+- Order confirmation also goes to the colleague who placed the order (from
+  the audit log), unless already the account email or a Cc.
+- Web: AccountSwitcher (portal, when more than one account), PeoplePanel
+  (portal My profile; customer page > Details > People & logins); menu hides
+  Statements & invoices and Quotes for Orders-only; home hides balances.
+- Tests: subaccounts.test.ts (10). API 799, shared 80, web 19 all pass.

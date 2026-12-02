@@ -105,10 +105,26 @@ describe('signing up again with Google', () => {
   });
 });
 
+describe('a company and its contact person', () => {
+  test('a home sign-up with the company\'s phone: their own account, flagged, no link', async () => {
+    const n = sent.length;
+    const r = await signUp(f.db, {
+      ...details, firstName: 'Marcia', lastName: 'Contact', phone: '876-555-9999',
+      method: 'email', email: 'marcia.home@example.com', password: 'water1234',
+    });
+    assert.ok(!('linkSent' in r), 'Portmore Pharmacy is a business; she signed up as a home');
+    assert.equal(sent.length, n, 'nothing emailed to the company');
+    const dup = await f.db.one<{ possible_duplicates: string[] }>(
+      `SELECT possible_duplicates FROM customers WHERE id = $1`, [(r as { customerId: string }).customerId]);
+    assert.deepEqual(dup.possible_duplicates, [f.otherCustomerId]);
+  });
+});
+
 describe('signing up again with an email and password', () => {
   test('the link puts that email and password on the account', async () => {
     const r = await signUp(f.db, {
-      ...details, firstName: 'Blue', lastName: 'Mountain', phone: '876-555-1234',
+      ...details, accountType: 'Corporate', businessName: 'Blue Mountain Offices',
+      firstName: 'Blue', lastName: 'Mountain', phone: '876-555-1234',
       method: 'email', email: 'accounts@bluemountain.jm', password: 'water1234',
     });
     assert.ok('linkSent' in r);
@@ -118,15 +134,16 @@ describe('signing up again with an email and password', () => {
     assert.ok(await login(f.db, 'accounts@bluemountain.jm', 'water1234'), 'the password works');
   });
 
-  test('"This isn\'t me": a new account, flagged for the office', async () => {
+  test('"This is a different account": a new account, flagged for the office', async () => {
     const r = await signUp(f.db, {
-      ...details, firstName: 'Sam', lastName: 'Other', phone: '876-555-1234',
+      ...details, accountType: 'Corporate', businessName: 'Other Co',
+      firstName: 'Sam', lastName: 'Other', phone: '876-555-1234',
       method: 'email', email: 'sam.other@example.com', password: 'water1234', notExisting: true,
     });
     assert.ok(!('linkSent' in r));
     const dup = await f.db.one<{ possible_duplicates: string[] }>(
       `SELECT possible_duplicates FROM customers WHERE id = $1`, [(r as { customerId: string }).customerId]);
-    assert.deepEqual(dup.possible_duplicates, [f.customerId]);
+    assert.ok(dup.possible_duplicates.includes(f.customerId));
   });
 });
 
