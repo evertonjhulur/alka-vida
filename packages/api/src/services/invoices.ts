@@ -487,8 +487,14 @@ export async function voidInvoice(
   requireRole(actor, 'admin');
   const reason = String(input.reason ?? '').trim();
   if (!reason) throw new RuleViolation('say why it is being voided');
+  return db.tx((t) => voidInvoiceIn(t, actor, invoiceId, reason));
+}
 
-  return db.tx(async (t) => {
+/** The void itself, inside the caller's transaction (also used by cycles.moveInvoiceToCycle). */
+export async function voidInvoiceIn(
+  t: Queryable, actor: Actor, invoiceId: string, reason: string,
+): Promise<{ invoiceNumber: string; movedToCreditCents: Cents; creditNotesVoided: string[] }> {
+  {
     const inv = await t.maybeOne<{ id: string; invoice_number: string; lifecycle: string; is_credit_note: boolean }>(
       `SELECT id, invoice_number, lifecycle, is_credit_note FROM invoices WHERE id = $1 FOR UPDATE`, [invoiceId]);
     if (!inv) throw new RuleViolation('that invoice no longer exists');
@@ -526,7 +532,7 @@ export async function voidInvoice(
       });
     }
     return { invoiceNumber: inv.invoice_number, movedToCreditCents, creditNotesVoided };
-  });
+  }
 }
 
 /**

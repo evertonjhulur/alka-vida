@@ -88,11 +88,14 @@ interface Invoice {
   creditApplied?: Array<{ id: string; credit_note_id: string; invoice_number: string; amount_cents: string; created_at: string }>;
   creditUnused?: Array<{ id: string; invoice_number: string; invoice_date: string; unused_cents: number }>;
   appliedFrom?: Array<{ id: string; invoice_id: string; invoice_number: string; amount_cents: string }>;
+  /** Admin only (2 Dec 2026): can this go back onto the customer's weekly / monthly invoice? */
+  cycleMove?: { ok: true; cycle: 'Weekly' | 'Monthly'; orders: string[]; periodTo: string; periodOver: boolean }
+    | { ok: false; why: string };
   /** A balance brought across from QuickBooks (16 Oct 2026): no lines of its own. */
   is_opening_balance?: boolean; opening_reference?: string | null; notes?: string | null;
 }
 
-type Panel = 'pay' | 'edit' | 'discount' | 'credit' | 'void' | null;
+type Panel = 'pay' | 'edit' | 'discount' | 'credit' | 'void' | 'cycle' | null;
 
 const METHODS = ['Cash', 'Card', 'Bank Transfer', 'Cheque', 'Other', 'Advertising offset'] as const;
 
@@ -324,6 +327,13 @@ export default function InvoiceDetail({ session }: { session: Session }) {
   const setRow = (key: string, patch: Partial<EditRow>) =>
     setEdit({ ...edit, rows: edit.rows.map((r) => (r.key === key ? { ...r, ...patch } : r)) });
 
+  const doCycleMove = () => act(async () => {
+    const r = await api.post<{ invoiceNumber: string; cycle: string; orders: string[]; movedToCreditCents: number; periodTo: string; periodOver: boolean }>(
+      `/api/invoices/${i.invoiceId}/move-to-cycle`, {});
+    return `${r.invoiceNumber} is void. ${r.orders.join(', ')} now ${r.orders.length === 1 ? 'waits' : 'wait'} for their ${r.cycle.toLowerCase()} invoice`
+      + (r.periodOver ? ', raised within the hour.' : `, raised once ${day(r.periodTo)} has passed.`)
+      + (r.movedToCreditCents > 0 ? ` ${money(r.movedToCreditCents)} paid on it is on their account and goes on that invoice.` : '');
+  }, 'Could not move it');
   const doVoid = () => act(async () => {
     const r = await api.post<{ invoiceNumber: string; movedToCreditCents: number; creditNotesVoided: string[] }>(
       `/api/invoices/${i.invoiceId}/void`, { reason: voidWhy.trim() });
@@ -632,6 +642,25 @@ export default function InvoiceDetail({ session }: { session: Session }) {
         </>
       );
     }
+    if (panel === 'cycle' && i.cycleMove?.ok) {
+      const m = i.cycleMove;
+      const word = m.cycle.toLowerCase();
+      const paidOn = (i.payments ?? []).filter((p) => p.status === 'Confirmed').reduce((a, p) => a + Number(p.amount_cents), 0);
+      return (
+        <>
+          <h2>Move {i.invoiceNumber} to their {word} invoice</h2>
+          <ul className="small" style={{ marginTop: 0 }}>
+            <li>{i.customer?.name ?? 'The customer'} is invoiced {word}. {i.invoiceNumber} is voided, and {m.orders.join(', ')} {m.orders.length === 1 ? 'goes' : 'go'} on their {word} invoice instead.</li>
+            <li>{m.periodOver
+              ? `That ${m.cycle === 'Weekly' ? 'week' : 'month'} is over, so its invoice is raised within the hour, dated ${day(m.periodTo)}.`
+              : `Its invoice is raised once ${day(m.periodTo)} has passed, with the rest of that ${m.cycle === 'Weekly' ? 'week' : 'month'}.`}</li>
+            {paidOn > 0 && <li>The {money(paidOn)} paid on it goes back on their account and is applied to that invoice.</li>}
+            <li>Stock and bottles are not changed: the goods did go out.</li>
+          </ul>
+          <button disabled={busy} onClick={doCycleMove}>Move to {word} invoice</button>
+        </>
+      );
+    }
     if (panel === 'void') {
       const paidOn = (i.payments ?? []).filter((p) => p.status === 'Confirmed').reduce((a, p) => a + Number(p.amount_cents), 0);
       const cns = (i.creditNotes ?? []).filter((c) => c.credit_status !== 'Rejected');
@@ -699,6 +728,8 @@ export default function InvoiceDetail({ session }: { session: Session }) {
                   {!closed && !openingOnly && <button role="menuitem" className="pop-item pop-button" onClick={() => open('discount')}>Give a discount</button>}
                   {!closed && <><div className="pop-rule" />
                     <button role="menuitem" className="pop-item pop-button pop-danger" onClick={() => open('credit')}>Credit note</button></>}
+                  {isAdmin && i.cycleMove?.ok && <button role="menuitem" className="pop-item pop-button" onClick={() => open('cycle')}>
+                    Move to their {i.cycleMove.cycle.toLowerCase()} invoice…</button>}
                   {canVoid && <button role="menuitem" className="pop-item pop-button pop-danger" onClick={() => open('void')}>
                     Void {i.is_credit_note ? 'this credit note' : 'this invoice'}…</button>}
                 </div>

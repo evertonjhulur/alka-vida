@@ -3830,3 +3830,36 @@ Screens:
   local copy with Chrome (allowance, office one-off held then approved,
   giveaway with a new customer at the counter, report, PDFs).
 - Past FOC orders (100% discounts) are left as they were.
+
+## Counter sales for weekly / monthly customers (2 Dec 2026)
+
+Why: Alka Lyfe Distribution ALD is billed Weekly (Net 30), but the office took
+its orders as counter sales ("Taking it now"), and a counter sale always raised
+its own invoice, so ALD got an invoice a day (INV-016602, 016615, 016617,
+016674, 016739, 016864, 016881). Everton's rulings: a counter sale for a weekly
+or monthly customer goes on their weekly / monthly invoice; leave the invoices
+ALD has already been sent; INV-016882 (27 Nov, raised with Invoice now) stays
+and is sent; INV-016864 and INV-016881 (1 and 2 Dec) are regrouped into this
+week's invoice, raised at the end of the week.
+
+What changed:
+- counter.ts counterSale: a non-walk-in customer billed on a cycle gets no
+  invoice. The order is made as a Pickup (a collection, collected now:
+  delivered quantities, fulfilled_on today, goods and bottles out, note
+  "Counter sale"), so cycles.pendingDeliveries picks it up like any collection.
+  Money paid is an unattached Confirmed payment with order_id. Idempotent on
+  the same key. Returns onCycle + orderNumber, invoiceId/invoiceNumber null.
+  Route /api/counter-sale: receipt payment ids by order_id when onCycle.
+- cycles.ts cycleMoveCheck / moveInvoiceToCycle (admin): an invoice raised on
+  its own for a weekly / monthly customer's counter sale or collection is voided
+  (invoices.voidInvoiceIn, the void now usable inside a transaction), its
+  invoice_orders rows removed, Counter orders become Pickup, audited. Refused:
+  void, credit notes / credit applied, from a round, order on another invoice,
+  totals changed since it was raised, per-delivery customer. The hourly run
+  raises the period invoice (dated its last day) once the period is over.
+- GET /api/invoices/:id adds cycleMove for admins; POST
+  /api/invoices/:id/move-to-cycle.
+- New sale: hint under "Taking it now" for a weekly / monthly customer; the
+  result reads "It goes on their weekly invoice". Invoice page: More ›
+  "Move to their weekly invoice…" with a panel saying what happens.
+- Tests: countercycle.test.ts (8). API 774, shared 80, web 19 all pass.

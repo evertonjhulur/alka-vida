@@ -27,7 +27,8 @@ import type { Db, Queryable } from '../db/index.ts';
 import type { Actor } from './core.ts';
 import { audit, businessToday, num, requireRole, termsDays } from './core.ts';
 import { RuleViolation, cyclePeriod, computeLineTotal } from '@alka/shared';
-import { createInvoice, type InvoiceLineInput } from './invoices.ts';
+import { createInvoice, voidInvoiceIn, type InvoiceLineInput } from './invoices.ts';
+import type { Cents } from '@alka/shared';
 import { applyToInvoice } from './payments.ts';
 
 export interface PendingDelivery {
@@ -360,4 +361,113 @@ export async function invoiceOrderNow(db: Db, actor: Actor, orderId: string) {
     throw new RuleViolation(`${o.order_number} has nothing delivered that is waiting to be invoiced`);
   }
   return r[0];
+}
+
+/* ------------------------------------------------------------------ */
+/* Back onto the weekly / monthly invoice (2 Dec 2026)                 */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Everton, 2 Dec 2026: Alka Lyfe Distribution is billed weekly, but its
+ * orders were taken as counter sales, which raised an invoice every day.
+ * An administrator can now take such an invoice back: it is voided (money
+ * paid on it goes back on the account, as any void), its orders become
+ * collections waiting for the invoice of their week or month, and the
+ * hourly run raises that invoice once the period has closed - straight
+ * away for a period already over. Goods, stock and bottles are untouched:
+ * they did go out.
+ */
+
+export type CycleMoveCheck =
+  | { ok: true; cycle: 'Weekly' | 'Monthly'; orders: string[]; periodTo: string; periodOver: boolean }
+  | { ok: false; why: string };
+
+export async function cycleMoveCheck(t: Queryable, invoiceId: string): Promise<CycleMoveCheck> {
+  const inv = await t.maybeOne<{
+    invoice_number: string; lifecycle: string; is_credit_note: boolean; is_opening_balance: boolean;
+    grand_total_cents: string; invoice_cycle: string | null; customer_name: string;
+  }>(
+    `SELECT i.invoice_number, i.lifecycle, i.is_credit_note, i.is_opening_balance,
+            i.grand_total_cents::text, c.invoice_cycle, c.name AS customer_name
+     FROM invoices i JOIN customers c ON c.id = i.customer_id WHERE i.id = $1`, [invoiceId]);
+  if (!inv) return { ok: false, why: 'that invoice no longer exists' };
+  if (inv.lifecycle === 'Cancelled') return { ok: false, why: `${inv.invoice_number} is void` };
+  if (inv.is_credit_note || inv.is_opening_balance) {
+    return { ok: false, why: 'only an invoice for goods that went out can be moved' };
+  }
+  const cycle = inv.invoice_cycle;
+  if (cycle !== 'Weekly' && cycle !== 'Monthly') {
+    return { ok: false, why: `${inv.customer_name} is invoiced at each delivery, not weekly or monthly` };
+  }
+  if (await t.maybeOne(`SELECT 1 FROM delivery_stops WHERE invoice_id = $1`, [invoiceId])) {
+    return { ok: false, why: 'it was raised by a delivery on a round; only counter sales and collections can be moved' };
+  }
+  if (await t.maybeOne(
+    `SELECT 1 FROM invoices WHERE linked_invoice_id = $1 AND is_credit_note AND lifecycle <> 'Cancelled'
+     UNION ALL SELECT 1 FROM credit_applications WHERE invoice_id = $1`, [invoiceId])) {
+    return { ok: false, why: 'a credit note is against it; sort that out first' };
+  }
+  const orders = await t.query<{
+    id: string; order_number: string; delivery_mode: string; recorded_late: boolean; status: string;
+    grand_total_cents: string; other_invoice: boolean; date: string;
+  }>(
+    `SELECT o.id, o.order_number, o.delivery_mode, COALESCE(o.recorded_late, false) AS recorded_late, o.status,
+            o.grand_total_cents::text,
+            COALESCE(o.fulfilled_on, o.requested_delivery_date, o.order_date)::text AS date,
+            EXISTS (SELECT 1 FROM invoice_orders x JOIN invoices xi ON xi.id = x.invoice_id
+                    WHERE x.order_id = o.id AND x.invoice_id <> $1 AND xi.lifecycle <> 'Cancelled') AS other_invoice
+     FROM invoice_orders io JOIN customer_orders o ON o.id = io.order_id
+     WHERE io.invoice_id = $1 ORDER BY o.order_number`, [invoiceId]);
+  if (orders.length === 0) return { ok: false, why: 'no order is linked to it' };
+  for (const o of orders) {
+    const kind = o.delivery_mode === 'Counter' || o.delivery_mode === 'Pickup' || o.recorded_late;
+    if (!kind) return { ok: false, why: `${o.order_number} went out on a round` };
+    if (o.status !== 'Delivered') return { ok: false, why: `${o.order_number} is ${o.status.toLowerCase()}` };
+    if (o.other_invoice) return { ok: false, why: `${o.order_number} is also on another invoice` };
+  }
+  const ordersTotal = orders.reduce((n, o) => n + Number(o.grand_total_cents), 0);
+  if (ordersTotal !== Number(inv.grand_total_cents)) {
+    return { ok: false, why: `${inv.invoice_number} was changed after it was raised, so its total no longer matches the order; correct it by hand` };
+  }
+  const latest = orders.reduce((m, o) => (o.date > m ? o.date : m), orders[0].date);
+  const periodTo = cyclePeriod(latest, cycle).to;
+  return {
+    ok: true, cycle, orders: orders.map((o) => o.order_number),
+    periodTo, periodOver: periodTo < businessToday(),
+  };
+}
+
+export async function moveInvoiceToCycle(
+  db: Db, actor: Actor, invoiceId: string, input: { reason?: string | null } = {},
+): Promise<{
+  invoiceNumber: string; cycle: string; orders: string[]; movedToCreditCents: Cents;
+  periodTo: string; periodOver: boolean;
+}> {
+  requireRole(actor, 'admin');
+  return db.tx(async (t) => {
+    await t.query(`SELECT 1 FROM invoices WHERE id = $1 FOR UPDATE`, [invoiceId]);
+    const check = await cycleMoveCheck(t, invoiceId);
+    if (!check.ok) throw new RuleViolation(check.why);
+    const word = check.cycle.toLowerCase();
+    const extra = String(input.reason ?? '').trim();
+    const reason = `moved to their ${word} invoice (${check.orders.join(', ')})${extra ? `: ${extra}` : ''}`;
+    const v = await voidInvoiceIn(t, actor, invoiceId, reason);
+    const ids = (await t.query<{ order_id: string }>(
+      `DELETE FROM invoice_orders WHERE invoice_id = $1 RETURNING order_id`, [invoiceId])).map((r) => r.order_id);
+    const moved = await t.query<{ id: string; order_number: string; delivery_mode: string }>(
+      `SELECT id, order_number, delivery_mode FROM customer_orders WHERE id = ANY($1::uuid[])`, [ids]);
+    await t.query(
+      `UPDATE customer_orders SET delivery_mode = 'Pickup'
+       WHERE id = ANY($1::uuid[]) AND delivery_mode = 'Counter'`, [ids]);
+    for (const o of moved) {
+      await audit(t, actor, 'update', 'CustomerOrder', o.id, o.order_number, {
+        movedToCycleInvoice: check.cycle, fromInvoice: v.invoiceNumber,
+        ...(o.delivery_mode === 'Counter' ? { before: { deliveryMode: 'Counter' }, after: { deliveryMode: 'Pickup' } } : {}),
+      });
+    }
+    return {
+      invoiceNumber: v.invoiceNumber, cycle: check.cycle, orders: check.orders,
+      movedToCreditCents: v.movedToCreditCents, periodTo: check.periodTo, periodOver: check.periodOver,
+    };
+  });
 }

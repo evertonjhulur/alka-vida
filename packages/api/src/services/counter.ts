@@ -114,6 +114,8 @@ export async function counterSale(
   orderId: string; invoiceId: string; invoiceNumber: string;
   grandTotalCents: Cents; amountPaidCents: Cents; balanceCents: Cents;
   status: string; replayed: boolean;
+  /** Weekly / monthly customer: no invoice now, it waits for their period invoice (2 Dec 2026). */
+  onCycle?: boolean; orderNumber?: string;
 }> {
   requireRole(actor, 'admin', 'user');
 
@@ -143,12 +145,19 @@ export async function counterSale(
     );
   }
 
+  // Billed weekly or monthly (Everton, 2 Dec 2026: Alka Lyfe Distribution's
+  // orders were taken as counter sales and got an invoice a day instead of
+  // one a week): what they take at the counter is recorded as a collection,
+  // collected now, and waits for their weekly / monthly invoice like any
+  // other collection. Money paid now sits on their account until then.
+  const onCycle = !who.is_walk_in && await billedOnCycle(db, customerId);
+
   // The order records what was sold; delivery_mode Counter keeps it off every
   // delivery sheet (createOrder only auto-routes Delivery orders).
   const order = await createOrder(db, actor, {
     customerId,
     lines,
-    deliveryMode: 'Counter',
+    deliveryMode: onCycle ? 'Pickup' : 'Counter',
     discountPercent: input.discountPercent ?? 0,
     discountFixedCents: input.discountFixedCents ?? 0,
     discountReason: input.discountReason ?? null,
@@ -157,8 +166,39 @@ export async function counterSale(
     gctExempt: input.gctExempt ?? null,
     paymentMethod: input.method === 'Cheque' || input.method === 'Other' || input.method === 'Advertising offset'
       ? null : (input.method ?? 'Cash'),
-    notes: input.notes ?? 'Counter sale',
+    notes: input.notes ?? (onCycle ? 'Taken at the counter' : 'Counter sale'),
   });
+
+  if (onCycle) {
+    return db.tx(async (t) => {
+      const outcome = await withIdempotency(t, input.idempotencyKey, 'counterSale', async () => {
+        await t.query(
+          `UPDATE order_line_items SET delivered_cases = cases, delivered_loose = loose_bottles,
+                  delivered_total = total_bottles WHERE order_id = $1`, [order.id]);
+        await refreshOrderStatus(t, order.id);
+        await t.query(`UPDATE customer_orders SET fulfilled_on = business_today() WHERE id = $1`, [order.id]);
+        await goodsLeave(t, actor, order.id, customerId, input.emptiesReturned ?? 0, 'Counter sale');
+        if (paying > 0) {
+          await insertPayment(t, actor, {
+            customerId, invoiceId: null, amountCents: paying, method: input.method ?? 'Cash',
+            reference: input.reference ?? null, status: 'Confirmed', orderId: order.id,
+            notes: `Paid at the counter for ${order.orderNumber}`,
+          });
+        }
+        await audit(t, actor, 'update', 'CustomerOrder', order.id, order.orderNumber,
+          { takenAtCounter: true, onCycleInvoice: true });
+        return { id: order.id };
+      });
+      const bal = await t.maybeOne<{ b: string }>(
+        `SELECT COALESCE(balance_cents,0)::text AS b FROM customer_balances WHERE customer_id = $1`, [customerId]);
+      return {
+        orderId: order.id, orderNumber: order.orderNumber,
+        invoiceId: null as unknown as string, invoiceNumber: null as unknown as string,
+        grandTotalCents: total, amountPaidCents: paying, balanceCents: Number(bal?.b ?? 0),
+        status: 'On the cycle invoice', replayed: outcome.replayed, onCycle: true,
+      };
+    });
+  }
 
   return db.tx(async (t) => {
     const run = () => invoiceAndTakePayment(t, actor, {

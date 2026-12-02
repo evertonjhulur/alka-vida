@@ -655,8 +655,9 @@ export default function NewOrder() {
         const email = isWalkIn ? walkIn.email.trim() : customer?.email ?? '';
         const paidNow = isWalkIn ? totals.grandTotal : (takingNow ? amountCents : 0);
         const sale = await api.post<{
-          invoiceNumber: string; grandTotalCents: number; balanceCents: number; paymentIds?: string[];
+          invoiceNumber: string | null; grandTotalCents: number; balanceCents: number; paymentIds?: string[];
           paymentError?: string; receipt?: { sentTo: string }; receiptError?: string;
+          onCycle?: boolean; orderNumber?: string;
         }>('/api/counter-sale', {
           customerId: id || null,
           lines: payloadLines,
@@ -680,7 +681,16 @@ export default function NewOrder() {
         setWarnings(warn);
         const who_ = isWalkIn ? (walkIn.name.trim() || 'a walk-in') : customer?.name ?? 'the customer';
         const ids = sale.paymentIds ?? [];
-        setResult({
+        // Weekly / monthly customer (2 Dec 2026): no invoice yet, it waits for their period invoice.
+        if (sale.onCycle) {
+          setResult({
+            customerId, paymentIds: ids, receiptName: `Receipt ${sale.orderNumber ?? ''}.pdf`,
+            text: `Sale to ${who_} done: order ${sale.orderNumber ?? ''}, ${money(sale.grandTotalCents)}. `
+              + `It goes on their ${customer?.invoice_cycle?.toLowerCase() ?? ''} invoice`
+              + (paidNow > 0 ? `; ${money(paidNow)} paid is on their account until then.` : '.')
+              + (sale.receipt ? ` Receipt emailed to ${sale.receipt.sentTo}.` : ''),
+          });
+        } else setResult({
           customerId: isWalkIn ? null : customerId, paymentIds: ids, receiptName: `Receipt ${sale.invoiceNumber}.pdf`,
           text: `Sale to ${who_} done. Invoice ${sale.invoiceNumber} for ${money(sale.grandTotalCents)}, `
             + (sale.balanceCents > 0 ? `${money(sale.balanceCents)} left on account.` : 'paid.')
@@ -908,6 +918,11 @@ export default function NewOrder() {
                   ))}
                 </div>
               </div>
+              {mode === 'Counter' && !past && onCycle && (
+                <p className="small muted" style={{ margin: '4px 0 0' }}>
+                  No invoice now: it goes on their {customer!.invoice_cycle!.toLowerCase()} invoice. Anything paid sits on their account until then.
+                </p>
+              )}
               {mode !== 'Counter' && !past && (
                 <div className="ns-date">
                   <label htmlFor="ns-date">{mode === 'Pickup' ? 'Collect on' : 'Deliver on'}</label>

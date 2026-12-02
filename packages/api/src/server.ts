@@ -30,6 +30,7 @@ import { replaceOpeningBalances } from './services/openingreplace.ts';
 import * as settlement from './services/settlement.ts';
 import * as opsreports from './services/opsreports.ts';
 import * as invoices from './services/invoices.ts';
+import { cycleMoveCheck, moveInvoiceToCycle } from './services/cycles.ts';
 import * as documents from './services/documents.ts';
 import * as payments from './services/payments.ts';
 import * as creditapply from './services/creditapply.ts';
@@ -1162,9 +1163,14 @@ export async function buildServer(db: Db) {
       if (olderPayment && olderPayment.amountCents > 0) await assertMethodAllowed(db, olderPayment.method);
       const r = await counterSale(db, actorOf(req), sale as never);
       // The payments on the sale's invoice, for the receipt (print or email).
+      // A weekly / monthly customer's sale has no invoice yet (2 Dec 2026):
+      // what they paid sits on their account against the order.
       const paymentIds = (await db.query<{ id: string }>(
-        `SELECT id FROM payments WHERE invoice_id = $1 AND status = 'Confirmed' AND NOT is_reversal
-         ORDER BY created_at`, [r.invoiceId],
+        r.onCycle
+          ? `SELECT id FROM payments WHERE order_id = $1 AND status = 'Confirmed' AND NOT is_reversal
+             ORDER BY created_at`
+          : `SELECT id FROM payments WHERE invoice_id = $1 AND status = 'Confirmed' AND NOT is_reversal
+             ORDER BY created_at`, [r.onCycle ? r.orderId : r.invoiceId],
       )).map((p) => p.id);
       const receiptOpts = sale as { sendReceipt?: boolean; receiptTo?: string };
       const receipt = r.replayed ? {} : await maybeReceipt(req, paymentIds, receiptOpts);
@@ -1173,7 +1179,7 @@ export async function buildServer(db: Db) {
       if (!customerId) {
         return { ...r, paymentIds, ...receipt, paymentError: 'older invoices can only be paid on a customer account' };
       }
-      const older = await takeOrderPayment(req, customerId, null, r.invoiceNumber, olderPayment);
+      const older = await takeOrderPayment(req, customerId, null, r.invoiceNumber ?? r.orderNumber ?? '', olderPayment);
       return { ...r, ...receipt, ...older, paymentIds: [...paymentIds, ...(older.paymentIds ?? [])] };
     });
 
@@ -1419,8 +1425,16 @@ export async function buildServer(db: Db) {
       const { history: _h, onAccountCents: _o, ...rest } = inv as Record<string, unknown>;
       return rest;
     }
+    // Can it go back onto the customer's weekly / monthly invoice? (2 Dec 2026)
+    if (inv && req.session?.role === 'admin') return { ...inv, cycleMove: await cycleMoveCheck(db, id) };
     return inv;
   });
+
+  // A counter sale (or collection) invoiced on its own for a weekly / monthly
+  // customer, taken back onto their period invoice (Everton, 2 Dec 2026).
+  app.post('/api/invoices/:id/move-to-cycle', { preHandler: allow('admin') },
+    async (req) => moveInvoiceToCycle(db, actorOf(req),
+      (req.params as { id: string }).id, (req.body ?? {}) as { reason?: string }));
 
   app.patch('/api/invoices/:id', { preHandler: allow('admin') },
     async (req) => invoices.editInvoice(db, actorOf(req),
