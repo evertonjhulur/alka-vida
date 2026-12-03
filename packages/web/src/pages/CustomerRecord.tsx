@@ -605,7 +605,7 @@ export default function CustomerRecord({ session }: { session: Session }) {
   if (!h) return <p className="muted">Loading…</p>;
 
   const c = h.customer;
-  const open = h.invoices.filter((i) => Number(i.balance_cents) > 0);
+  const open = h.invoices.filter((i) => Number(i.balance_cents) > 0 && i.status !== 'Cancelled');
   const completed = h.orders.filter((o) => o.status === 'Delivered').slice(0, 5);
   const pendingOrders = h.orders.filter((o) => o.status === 'Pending' || o.status === 'Partially Delivered');
   const nextPending = pendingOrders.filter((o) => o.requested_delivery_date)

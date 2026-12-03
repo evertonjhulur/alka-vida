@@ -118,10 +118,11 @@ export function registerFeedbackRoutes(
 
   // Their own invoice as a PDF, to download or print (point 6).
   app.get('/api/portal/invoices/:id/pdf', customerOnly, async (req, reply) => {
-    const owner = await db.maybeOne<{ customer_id: string }>(
-      `SELECT customer_id FROM invoices WHERE id = $1`, [id(req as Req)],
+    const owner = await db.maybeOne<{ customer_id: string; lifecycle: string }>(
+      `SELECT customer_id, lifecycle FROM invoices WHERE id = $1`, [id(req as Req)],
     );
-    if (!owner || owner.customer_id !== me(req as Req)) {
+    // A voided invoice is not shown to the customer (3 Dec 2026).
+    if (!owner || owner.customer_id !== me(req as Req) || owner.lifecycle === 'Cancelled') {
       throw new RuleViolation('that invoice could not be found on your account');
     }
     const doc = await documents.renderInvoicePdf(db, id(req as Req));

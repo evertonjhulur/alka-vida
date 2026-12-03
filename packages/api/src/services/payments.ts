@@ -116,6 +116,11 @@ export async function recordPayment(
   requireRole(actor, 'admin', 'user');
   return db.tx(async (t) => {
     await assertMethodAllowed(t, input.method);
+    if (input.invoiceId) {
+      const inv = await t.maybeOne<{ invoice_number: string; lifecycle: string }>(
+        `SELECT invoice_number, lifecycle FROM invoices WHERE id = $1`, [input.invoiceId]);
+      if (inv?.lifecycle === 'Cancelled') throw new RuleViolation(`${inv.invoice_number} is void; nothing can be paid against it`);
+    }
     const outcome = await withIdempotency(
       t, input.idempotencyKey, 'recordPayment',
       () => insertPayment(t, actor, { ...input, status: 'Confirmed' }),
@@ -317,8 +322,8 @@ export async function receivePayment(
     // Every invoice named must belong to this customer, or the money lands on
     // somebody else's account.
     for (const a of input.allocations ?? []) {
-      const inv = await t.maybeOne<{ customer_id: string; invoice_number: string }>(
-        `SELECT customer_id, invoice_number FROM invoices WHERE id = $1`, [a.invoiceId],
+      const inv = await t.maybeOne<{ customer_id: string; invoice_number: string; lifecycle: string; is_credit_note: boolean }>(
+        `SELECT customer_id, invoice_number, lifecycle, is_credit_note FROM invoices WHERE id = $1`, [a.invoiceId],
       );
       if (!inv) throw new RuleViolation('one of those invoices no longer exists');
       if (inv.customer_id !== input.customerId) {
@@ -326,6 +331,9 @@ export async function receivePayment(
           `${inv.invoice_number} belongs to a different customer`,
         );
       }
+      // A voided invoice cannot be paid (3 Dec 2026, CSRA Jamaica).
+      if (inv.lifecycle === 'Cancelled') throw new RuleViolation(`${inv.invoice_number} is void; nothing can be paid against it`);
+      if (inv.is_credit_note) throw new RuleViolation(`${inv.invoice_number} is a credit note; it is not paid`);
     }
 
     const run = async () => {

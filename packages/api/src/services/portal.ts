@@ -206,7 +206,8 @@ export async function myOrderDetail(db: Db, customerId: string, orderId: string)
     `SELECT l.invoice_id, l.invoice_number, l.invoice_date::text AS invoice_date,
             l.grand_total_cents, l.balance_cents, l.status
      FROM invoice_orders io JOIN invoice_ledger l ON l.invoice_id = io.invoice_id
-     WHERE io.order_id = $1 AND NOT l.is_credit_note ORDER BY l.invoice_date`, [orderId],
+     WHERE io.order_id = $1 AND NOT l.is_credit_note AND l.status <> 'Cancelled'
+     ORDER BY l.invoice_date`, [orderId],
   );
   const address = o.delivery_mode === 'Delivery' ? await orderAddress(db, o.address_id, customerId) : { label: null, line: null };
   return { ...o, lines, invoices, address };

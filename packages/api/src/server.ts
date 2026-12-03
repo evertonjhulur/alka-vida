@@ -1520,8 +1520,10 @@ export async function buildServer(db: Db) {
        FROM invoice_ledger l JOIN invoices i ON i.id = l.invoice_id
        WHERE ($1::uuid IS NULL OR l.customer_id = $1::uuid)
          AND ($2::text IS NULL OR l.status = $2)
+         -- Customers never see a voided invoice (Everton, 3 Dec 2026).
+         AND (NOT $3::boolean OR l.status <> 'Cancelled')
        ORDER BY l.invoice_date DESC, l.invoice_number DESC`,
-      [customerId, q.status ?? null],
+      [customerId, q.status ?? null, s.role === 'customer'],
     );
   });
 
@@ -1529,8 +1531,12 @@ export async function buildServer(db: Db) {
     const { id } = req.params as { id: string };
     const inv = await invoices.getInvoiceDetail(db, id);
     if (inv) assertOwnCustomer(req, (inv as { customerId: string }).customerId);
-    // A customer sees their invoice, not the office's notes on it.
+    // A customer sees their invoice, not the office's notes on it - and never
+    // a voided one (Everton, 3 Dec 2026).
     if (inv && req.session?.role === 'customer') {
+      if ((inv as { status?: string }).status === 'Cancelled') {
+        throw new RuleViolation('that invoice could not be found on your account');
+      }
       const { history: _h, onAccountCents: _o, ...rest } = inv as Record<string, unknown>;
       return rest;
     }

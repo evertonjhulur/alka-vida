@@ -4066,3 +4066,28 @@ discounts to Complimentary: he will circle back.)
   when the customer has not had the confirmation yet.
 - Tests: heldconfirmation.test.ts (6, through the routes). API 812 pass,
   web 19 pass, web build clean.
+
+## A voided invoice owes nothing (3 Dec 2026)
+
+Prompted by CSRA Jamaica: OB-15674 (J$5,000) and OB-14472 (J$500) were voided
+by Luckie Matias on 1 Dec, yet the customer's Take a payment form still listed
+them as owed, and money could have been put against them (none was: no
+voided invoice in the live app has a payment on it).
+
+Cause: the invoice_ledger view gave a Cancelled invoice balance_cents =
+grand_total - paid, i.e. its full amount. Most screens and reports filter on
+status <> 'Cancelled', but the customer page's payment form (CustomerRecord
+`open`) did not, and receivePayment / recordPayment never checked.
+
+- Migration 056_void_invoice_owes_nothing.sql: invoice_ledger.balance_cents
+  is 0 for a Cancelled invoice (view otherwise as in 039).
+- payments.receivePayment: an allocation to a void invoice or a credit note
+  is refused; recordPayment refuses a payment on a void invoice.
+- CustomerRecord.tsx: the payment form's invoice list leaves out Cancelled.
+- Tests: voidinvoiceowesnothing.test.ts (2). API 820 pass, web 19, build clean.
+- Later the same day, Everton: keep voided invoices hidden from the customer.
+  /api/invoices leaves out Cancelled for the customer role; /api/invoices/:id
+  and /api/portal/invoices/:id/pdf refuse a voided invoice to a customer
+  ("could not be found on your account"); portal order detail leaves voided
+  invoices out. The office still sees them (Cancelled, with the reason).
+  Test added to voidinvoiceowesnothing.test.ts (3). API 821 pass.
