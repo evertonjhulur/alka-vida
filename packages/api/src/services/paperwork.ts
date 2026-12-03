@@ -712,7 +712,10 @@ export async function runAutomation(db: Db, actor: Actor, opts: { today?: string
     const due = await db.query<{ id: string; name: string }>(
       `SELECT c.id, c.name FROM customers c
        JOIN customer_balances b ON b.customer_id = c.id
-       WHERE c.active AND c.auto_statements AND b.balance_cents > 0
+       -- An inactive customer who still owes keeps getting their statement
+       -- until it is cleared (Everton, 2 Dec 2026); not one merged away.
+       WHERE (c.active OR c.merged_into_id IS NULL) AND NOT c.is_walk_in
+         AND c.auto_statements AND b.balance_cents > 0
          AND c.email IS NOT NULL AND btrim(c.email) <> ''
          AND NOT EXISTS (SELECT 1 FROM auto_emails a WHERE a.customer_id = c.id
                           AND a.kind = 'Statement' AND a.period_key = $1 AND a.ok)`,

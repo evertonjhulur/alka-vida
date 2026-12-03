@@ -41,6 +41,8 @@ export interface ProductInput {
   isCharge?: boolean;
   /** What a charge is counted in: "case", "delivery", "each"... */
   chargeUnit?: string | null;
+  /** Listed on the website (2 Dec 2026). Default yes; never for a charge. */
+  onWebsite?: boolean;
 }
 
 export async function createProduct(
@@ -61,16 +63,18 @@ export async function createProduct(
     const row = await t.one<{ id: string }>(
       `INSERT INTO products
          (name, size, bottles_per_case, price_per_case_cents,
-          price_per_bottle_cents, brand_id, is_returnable, is_charge, charge_unit)
-       VALUES ($1,$2,$3,COALESCE($4,0),COALESCE($5,0),$6,COALESCE($7,false),$8,$9)
+          price_per_bottle_cents, brand_id, is_returnable, is_charge, charge_unit, on_website)
+       VALUES ($1,$2,$3,COALESCE($4,0),COALESCE($5,0),$6,COALESCE($7,false),$8,$9,$10)
        RETURNING id`,
       [input.name.trim(), input.size ?? null, input.bottlesPerCase,
        input.pricePerCaseCents ?? null, input.pricePerBottleCents ?? null,
        input.brandId ?? null, input.isReturnable ?? null,
-       charge, charge ? input.chargeUnit!.trim().toLowerCase() : null],
+       charge, charge ? input.chargeUnit!.trim().toLowerCase() : null,
+       charge ? false : input.onWebsite ?? true],
     );
     await audit(t, actor, 'create', 'Product', row.id, input.name, {
       bottlesPerCase: input.bottlesPerCase,
+      ...(input.onWebsite === false && !charge ? { onWebsite: false } : {}),
       ...(charge ? { charge: true, chargeUnit: input.chargeUnit!.trim().toLowerCase() } : {}),
     });
     return { id: row.id };
@@ -124,13 +128,15 @@ export async function updateProduct(
            is_returnable = COALESCE($7,is_returnable),
            active = COALESCE($8,active),
            brand_id = CASE WHEN $9::boolean THEN $10::uuid ELSE brand_id END,
-           charge_unit = CASE WHEN is_charge AND $11::text IS NOT NULL THEN $11::text ELSE charge_unit END
+           charge_unit = CASE WHEN is_charge AND $11::text IS NOT NULL THEN $11::text ELSE charge_unit END,
+           on_website = CASE WHEN is_charge THEN false ELSE COALESCE($12, on_website) END
        WHERE id = $1`,
       [productId, input.name ?? null, input.size ?? null,
        input.bottlesPerCase ?? null, input.pricePerCaseCents ?? null,
        input.pricePerBottleCents ?? null, input.isReturnable ?? null,
        input.active ?? null, 'brandId' in input, input.brandId || null,
-       input.chargeUnit?.trim() ? input.chargeUnit.trim().toLowerCase() : null],
+       input.chargeUnit?.trim() ? input.chargeUnit.trim().toLowerCase() : null,
+       input.onWebsite ?? null],
     );
     await audit(t, actor, 'update', 'Product', productId, input.name ?? before.name, input);
   });
@@ -336,6 +342,8 @@ export interface PriceMatrix {
     isBottleCharge: boolean;
     /** A charge or service, not water (25 Nov 2026). */
     isCharge: boolean;
+    /** Listed on the website (2 Dec 2026). */
+    onWebsite: boolean;
     /** What a charge is counted in ("case", "delivery"...). */
     chargeUnit: string | null;
     /** The unit this product is sold and priced in. */
@@ -361,12 +369,12 @@ export async function priceMatrix(db: Db): Promise<PriceMatrix> {
   const products = await db.query<{
     id: string; name: string; size: string | null; bottles_per_case: number;
     active: boolean; is_returnable: boolean; is_bottle_charge: boolean;
-    is_charge: boolean; charge_unit: string | null;
+    is_charge: boolean; charge_unit: string | null; on_website: boolean;
     price_per_case_cents: number; price_per_bottle_cents: number;
     brand_id: string | null; brand_name: string | null; brand_type: 'Owned' | 'Third-Party Co-Pack' | null;
   }>(
     `SELECT p.id, p.name, p.size, p.bottles_per_case, p.active, p.is_returnable, p.is_bottle_charge,
-            p.is_charge, p.charge_unit, p.price_per_case_cents, p.price_per_bottle_cents,
+            p.is_charge, p.charge_unit, p.on_website, p.price_per_case_cents, p.price_per_bottle_cents,
             p.brand_id, b.name AS brand_name, b.type AS brand_type
      FROM products p LEFT JOIN brands b ON b.id = p.brand_id
      ORDER BY p.active DESC, p.is_charge, p.bottles_per_case DESC, p.name`,
@@ -401,6 +409,7 @@ export async function priceMatrix(db: Db): Promise<PriceMatrix> {
         isReturnable: p.is_returnable,
         isBottleCharge: !!p.is_bottle_charge,
         isCharge: !!p.is_charge,
+        onWebsite: p.on_website !== false,
         chargeUnit: p.charge_unit,
         unit: cased ? ('case' as const) : p.is_charge ? ('charge' as const) : ('bottle' as const),
         brandId: p.brand_id, brandName: p.brand_name, brandType: p.brand_type,

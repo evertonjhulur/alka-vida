@@ -7,7 +7,7 @@ import { SortTh, useSort } from '../components/ListTools';
 import CustomerForm, { BLANK_CUSTOMER, formToPayload, type CustomerFormValues } from '../components/CustomerForm';
 
 interface Customer {
-  id: string; name: string; phone: string; email: string;
+  id: string; name: string; phone: string; email: string; active?: boolean;
   delivery_zone: string | null; route_sequence: number;
   delivery_address: string | null; price_tier: string | null;
   balance_cents: number | null;
@@ -51,6 +51,8 @@ export default function Customers({ session }: { session: Session }) {
   const [confirmMerge, setConfirmMerge] = useState(false);
 
   const [search, setSearch] = useState('');
+  /** Show inactive accounts too (2 Dec 2026), to find one and make it active again. */
+  const [showInactive, setShowInactive] = useState(false);
 
   /*
    * Matched across every field somebody might have to hand: a customer rings
@@ -77,9 +79,9 @@ export default function Customers({ session }: { session: Session }) {
   }
 
   async function load() {
-    setRows(await api.get<Customer[]>('/api/customers'));
+    setRows(await api.get<Customer[]>(showInactive ? '/api/customers?inactive=1' : '/api/customers'));
   }
-  useEffect(() => { load().catch((e) => setError(e.message)); }, []);
+  useEffect(() => { load().catch((e) => setError(e.message)); }, [showInactive]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // "+ New > Customer" in the top bar lands here with ?new=1.
   const [params] = useSearchParams();
@@ -184,6 +186,12 @@ export default function Customers({ session }: { session: Session }) {
                     : `${rows.length} customer${rows.length === 1 ? '' : 's'}`}
                 </div>
               </div>
+              <div className="field" style={{ marginBottom: 0 }}>
+                <label className="small" style={{ display: 'flex', gap: 6, alignItems: 'center', margin: 0 }}>
+                  <input type="checkbox" checked={showInactive} onChange={(e) => setShowInactive(e.target.checked)} />
+                  Show inactive
+                </label>
+              </div>
               <div className="field" style={{ marginBottom: 0, marginLeft: 'auto' }}>
                 <button type="button" className="secondary" disabled={sorted.length === 0}
                         title="Downloads the customers shown, in the order shown"
@@ -213,6 +221,7 @@ export default function Customers({ session }: { session: Session }) {
                           look INTO - their orders, invoices, payments and
                           bottles - not just a row to edit. */}
                       <Link to={`/customers/${c.id}`}><strong>{c.name}</strong></Link>
+                      {c.active === false && <span className="chip neutral" style={{ marginLeft: 6 }}>Inactive</span>}
                       {c.delivery_address && (
                         <div className="muted small">{c.delivery_address}</div>
                       )}

@@ -3938,3 +3938,100 @@ What changed:
   (portal My profile; customer page > Details > People & logins); menu hides
   Statements & invoices and Quotes for Orders-only; home hides balances.
 - Tests: subaccounts.test.ts (10). API 799, shared 80, web 19 all pass.
+
+## Mark a customer inactive (2 Dec 2026)
+
+His rulings: office staff and administrators both may; an inactive customer
+who still owes keeps getting the monthly statement until it is cleared.
+- customers.setCustomerActive, POST /api/customers/:id/active {active, reason}
+  (admin, user). Refused while an order is Pending / Ready / Out for Delivery /
+  Partially Delivered (lists them); ends standing orders (is_recurring false,
+  paused, note); refuses the walk-in and merged records; audited with reason.
+- Portal logins stop by themselves (accountsFor only lists active customers).
+- paperwork.ts monthly statements: (active OR not merged) and balance > 0.
+- Customer page: More > "Mark inactive" (red, asks for an optional reason) /
+  "Make active again"; the chip reads "Inactive" (was "Closed account").
+- Customers list: "Show inactive" tick (GET /api/customers?inactive=1, office
+  only), with an Inactive chip on those rows.
+- Tests: inactive.test.ts (3). API 802, shared 80, web 19 all pass.
+
+## "On the website" per product; 5-gallon purified water (2 Dec 2026)
+
+Everton: "we also sell to a small group of ppl 5 gallon purified water, could
+this be added as a product but not a case sale? I also dont want it on the
+website." His answers: any customer may order it at the office or on the
+portal for now (Option A), and the tick puts it on the website later; same
+jugs as the Alka Vida 5 Gallon (returnable); J$300.
+
+- Migration 055: products.on_website (default true, so every existing
+  product stays listed). siteInfo (/api/public/site) lists only on_website
+  products; guest orders validate against that list, so it can't be ordered
+  there either.
+- pricing.ts: createProduct/updateProduct take onWebsite (a charge is always
+  off); priceMatrix returns onWebsite.
+- Products & pricing: New product has an "On the website" tick (ticked by
+  default; hidden for charges and client brands); each Alka Vida water row
+  has an "On the website" tick that saves at once.
+- The product itself is set up by the office (not created by code):
+  New product > Bottled water, size 5 gal, Bottles per case 0, list price
+  300, Returnable ticked, On the website unticked. Returnable means it runs
+  through the jug cycle, empties and bottle charge like the Alka Vida 5 Gallon.
+- Tests: onwebsite.test.ts (2). API 804 (with the inactive-customer tests), shared 80, web 19.
+
+## Printed stock count sheet (2 Dec 2026)
+
+Everton: "Did we not have a physical stock count sheet?" Stock › Count had the
+count sheet on screen only, so a full count meant blank paper first. He said
+yes to a printable one before the physical count (after the sheets-vs-app audit).
+
+- packages/api/src/services/countsheet.ts: renderCountSheetPdf(db). Portrait
+  Letter, from stockSnapshot(db) so the lines and their order match the screen
+  (finished goods by name, raw materials by category). Header: date of count,
+  time started/finished, counted by, second counter; four lines on how to count
+  (plant only, not trucks; cases then loose, damaged included then split out;
+  5-gallon empties = unfilled jugs; blank = not counted, 0 = none; type it in
+  at Stock › Count with the count date). Finished goods: Product, Bottles a case,
+  Full cases, Loose bottles, Damaged, Notes (no cases box for uncased products
+  such as 5 gallon). Raw materials: Material, Count in (unit), Counted, Damaged,
+  Notes. Then "Found but not on this sheet" lines and sign-off (counted by,
+  checked by, entered in the app by, date entered). Page numbers.
+- A BLIND count: no system figures are printed, so the team writes what is
+  there rather than aiming for a number. The difference and its reason come
+  when it is typed in, as before.
+- Route GET /api/stock/count-sheet.pdf (office: admin, user), inline.
+- Stock › Count: "Print count sheet" button in the Count sheet panel head
+  (openPdf, new tab); subtitle mentions it.
+- Tests: countsheet.test.ts (2). API 774 pass, web 19 pass, web build clean.
+  PDF rendered and looked at.
+
+## Several sizes on one batch number (2 Dec 2026)
+
+Everton: "in the production run, I can't input more than 1 size of a product
+on the same batch code." The server never stopped it (batch_code is not
+unique); the New production run form took one product per save. He said
+build it as proposed.
+
+- inventory.completeProductionSet(db, actor, { lines[{productId, cases,
+  looseBottles, jugsScrapped}], batchCode, operator, notes, productionDate }):
+  one transaction, all sizes or none. Each line is its own production_batches
+  row (own PR number; Edit…/Delete…/reports unchanged) with the same batch
+  code, day and operator. Refuses: no lines, the same product twice, two
+  brands (other brands have their own batch numbers, 13 Nov 2026). Batch
+  number required when any line is cased (checkBatchCode).
+- completeProduction now goes through the shared recordRun(t, ...) helper
+  (same behaviour; also refuses the bottle-charge product by id).
+- inventory.productionSetFeasibility(db, lines[{productId, bottles,
+  jugsScrapped}]): recipes added together per material, priced FIFO;
+  noRecipe names sizes without a bill of material; empties = 5-gallon jugs
+  filled + scrapped.
+- Routes: POST /api/production/set, POST /api/production/set-feasibility
+  (admin, user). POST /api/production stays for one run.
+- Production.tsx: batch number, operator and date at the top; a table of
+  sizes (product, cases, loose bottles, bottles, Remove) with "+ Add another
+  size"; once a size is picked the other lines only offer that brand's
+  products, not already on the entry; jugs scrapped under a 5-gallon line;
+  combined Materials required; button "Record N sizes". Batch suggestion
+  follows the first size. Recent runs: "Find batch or product" filter.
+- Tests: productionset.test.ts (6). API 807 pass, web 19 pass, web build
+  clean. Walked in Chromium on a local copy (3 sizes incl. 5 gallon on
+  B-0212, filter by batch).

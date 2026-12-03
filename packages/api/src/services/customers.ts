@@ -677,17 +677,19 @@ export async function getCustomer(db: Db, customerId: string) {
 }
 
 /** Only active customers may be selected for new orders. */
-export async function listSelectableCustomers(db: Db) {
+export async function listSelectableCustomers(db: Db, opts: { inactive?: boolean } = {}) {
+  // ?inactive=1 (2 Dec 2026): the customers list can show inactive accounts
+  // too, so one can be found and made active again. Never ones merged away.
   return db.query(
     `SELECT c.id, c.name, c.phone, c.email, c.delivery_zone, c.route_sequence, c.is_walk_in,
             c.delivery_address, pt.name AS price_tier,
             b.balance_cents, c.account_type, c.delivery_days, c.invoice_cycle,
-            c.gct_exempt, c.payment_terms, z.run_days AS zone_run_days
+            c.gct_exempt, c.payment_terms, z.run_days AS zone_run_days, c.active
      FROM customers c
      LEFT JOIN price_tiers pt ON pt.id = c.price_tier_id
      LEFT JOIN customer_balances b ON b.customer_id = c.id
      LEFT JOIN delivery_zones z ON z.name = c.delivery_zone
-     WHERE c.active
+     WHERE ${opts.inactive ? 'c.merged_into_id IS NULL' : 'c.active'}
      ORDER BY c.name`,
   );
 }
@@ -822,4 +824,58 @@ export async function accountPosition(db: Db | Queryable, customerId: string): P
     overdueCents: num(o.cents), overdueInvoices: num(o.n),
     nextDueDate: next?.due ?? null, nextDueCents: num(next?.cents),
   };
+}
+
+/* ------------------------------------------------------------------ */
+/* Inactive (Everton, 2 Dec 2026)                                      */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Mark a customer inactive, or active again. The office or an administrator.
+ *
+ * Inactive: gone from New sale, reminders, rounds and the customer list (unless
+ * shown); their portal logins stop working; history, invoices, payments and
+ * bottles stay; a balance owed stays on the reports and their monthly
+ * statement keeps going until it is cleared. Refused while an order is still
+ * to go out: deliver or cancel it first. Standing orders are ended.
+ */
+export async function setCustomerActive(
+  db: Db, actor: Actor, customerId: string, input: { active?: boolean; reason?: string | null },
+): Promise<{ name: string; active: boolean; standingOrdersEnded: number }> {
+  requireRole(actor, 'admin', 'user');
+  const active = input.active === true;
+  const reason = String(input.reason ?? '').trim() || null;
+  return db.tx(async (t) => {
+    const c = await t.maybeOne<{ name: string; active: boolean; merged_into_id: string | null; is_walk_in: boolean }>(
+      `SELECT name, active, merged_into_id, is_walk_in FROM customers WHERE id = $1 FOR UPDATE`, [customerId]);
+    if (!c) throw new RuleViolation('that customer could not be found');
+    if (c.is_walk_in) throw new RuleViolation('the walk-in record cannot be made inactive');
+    if (c.merged_into_id) throw new RuleViolation(`${c.name} was merged into another customer; open that one instead`);
+    if (c.active === active) return { name: c.name, active, standingOrdersEnded: 0 };
+
+    let ended = 0;
+    if (!active) {
+      const waiting = await t.query<{ order_number: string; status: string }>(
+        `SELECT order_number, status FROM customer_orders
+         WHERE customer_id = $1 AND status IN ('Pending','Ready','Out for Delivery','Partially Delivered')
+         ORDER BY order_number`, [customerId]);
+      if (waiting.length > 0) {
+        const list = waiting.slice(0, 5).map((o) => `${o.order_number} (${o.status.toLowerCase()})`).join(', ');
+        throw new RuleViolation(`${c.name} still has ${waiting.length === 1 ? 'an order' : `${waiting.length} orders`} to go out: ${list}${waiting.length > 5 ? '…' : ''}. Deliver or cancel ${waiting.length === 1 ? 'it' : 'them'} first.`);
+      }
+      const stopped = await t.query<{ id: string; order_number: string }>(
+        `UPDATE customer_orders SET is_recurring = false, recurrence_paused = true,
+                recurrence_last_note = 'ended: customer marked inactive'
+         WHERE customer_id = $1 AND is_recurring RETURNING id, order_number`, [customerId]);
+      for (const s of stopped) {
+        await audit(t, actor, 'update', 'CustomerOrder', s.id, s.order_number, { endedSchedule: true, reason: 'customer marked inactive' });
+      }
+      ended = stopped.length;
+    }
+    await t.query(`UPDATE customers SET active = $2, updated_at = now() WHERE id = $1`, [customerId, active]);
+    await audit(t, actor, 'update', 'Customer', customerId, c.name, {
+      before: { active: c.active }, after: { active }, reason, ...(ended ? { standingOrdersEnded: ended } : {}),
+    });
+    return { name: c.name, active, standingOrdersEnded: ended };
+  });
 }

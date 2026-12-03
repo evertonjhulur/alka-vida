@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api, type Session } from '../lib/api';
+import { api, openPdf, type Session } from '../lib/api';
 import { date, todayInJamaica, when } from '../lib/format';
 import { downloadCsv } from '../lib/csv';
 import { ask, askText } from '../components/Dialog';
@@ -191,6 +191,7 @@ export default function StockCount({ session }: { session: Session }) {
       <p className="subtitle">
         Type what is physically there against any line. Saving updates stock for every line counted.
         Counted on an earlier day? Choose that date: anything that moved since is carried forward.
+        For a full count, Print count sheet gives a paper copy to fill in on the floor first.
       </p>
 
       {error && <div className="notice error">{error}</div>}
@@ -240,6 +241,10 @@ export default function StockCount({ session }: { session: Session }) {
             <input id="count-date" type="date" value={countDate} max={todayInJamaica()}
                    onChange={(e) => setCountDate(e.target.value || todayInJamaica())} />
           </div>
+          <button type="button" className="secondary" title="Every product and material with blank boxes, to fill in on the floor"
+                  onClick={() => openPdf('/api/stock/count-sheet.pdf').catch((e) => setError(e.message))}>
+            Print count sheet
+          </button>
           <div className="seg" role="group" aria-label="What to count">
             <button type="button" className={show === 'FinishedGoods' ? 'active' : ''} onClick={() => setShow('FinishedGoods')}>Finished goods</button>
             <button type="button" className={show === 'RawMaterial' ? 'active' : ''} onClick={() => setShow('RawMaterial')}>Raw materials</button>

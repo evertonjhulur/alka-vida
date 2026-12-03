@@ -2,13 +2,21 @@ import { Fragment, useEffect, useState } from 'react';
 import { api, getSession } from '../lib/api';
 import { money, date, when, todayInJamaica } from '../lib/format';
 
-interface Product { id: string; name: string; bottles_per_case: number; is_bottle_charge?: boolean; is_charge?: boolean; is_returnable?: boolean }
+interface Product { id: string; name: string; bottles_per_case: number; is_bottle_charge?: boolean; is_charge?: boolean; is_returnable?: boolean;
+  brand_id?: string | null; brand_name?: string | null }
+
+/** One size on a batch entry (2 Dec 2026): several sizes share one batch number. */
+interface Line { key: number; productId: string; cases: string; loose: string; scrapped: string }
+let nextKey = 1;
+const newLine = (): Line => ({ key: nextKey++, productId: '', cases: '', loose: '', scrapped: '' });
 
 interface Feasibility {
   canProduce: boolean;
   estimatedCostCents: number;
   /** 5-gallon products: the empties this run draws on (jug cycle, 3 Nov 2026). Never blocks. */
   empties: { onRecord: number; needed: number; short: number; material: string } | null;
+  /** Sizes with no recipe (batch entry): they can be neither costed nor recorded. */
+  noRecipe?: string[];
   components: Array<{
     rawMaterialId: string; name: string; unitOfMeasure: string;
     required: number; onHand: number; shortfall: number; estimatedCostCents: number;
@@ -30,14 +38,14 @@ interface Run {
 export default function Production() {
   const [products, setProducts] = useState<Product[]>([]);
   const [runs, setRuns] = useState<Run[]>([]);
-  const [productId, setProductId] = useState('');
-  const [cases, setCases] = useState('');
-  const [loose, setLoose] = useState('');
+  /** The sizes on this entry; one batch number, operator and day for all of them. */
+  const [lines, setLines] = useState<Line[]>([newLine()]);
+  /** Recent runs: find by batch number or product. */
+  const [find, setFind] = useState('');
   const [operator, setOperator] = useState('');
   /** The day it was made (team feedback, point 19); blank = today. */
   const [madeOn, setMadeOn] = useState('');
   /** 5-gallon runs: jugs taken from the empties but found unusable. */
-  const [scrapped, setScrapped] = useState('');
   /** The batch number on the goods; follows the same brand's run that day until typed over (13 Nov 2026). */
   const [batch, setBatch] = useState('');
   const [batchTouched, setBatchTouched] = useState(false);
@@ -103,12 +111,22 @@ export default function Production() {
   }
 
 
-  const product = products.find((p) => p.id === productId);
-  const bpc = product ? Number(product.bottles_per_case) : 0;
-  const isJug = !!product?.is_returnable;
-  const bottles = bpc > 0
-    ? (Number(cases) || 0) * bpc + (Number(loose) || 0)
-    : (Number(loose) || 0);
+  const byId = (id: string) => products.find((p) => p.id === id);
+  const bpcOf = (id: string) => Number(byId(id)?.bottles_per_case) || 0;
+  const bottlesOf = (l: Line) => (bpcOf(l.productId) > 0
+    ? (Number(l.cases) || 0) * bpcOf(l.productId) + (Number(l.loose) || 0)
+    : (Number(l.loose) || 0));
+  const chosen = lines.filter((l) => l.productId);
+  const first = chosen[0] ? byId(chosen[0].productId) : undefined;
+  const bottles = lines.reduce((a, l) => a + (l.productId ? bottlesOf(l) : 0), 0);
+  const setLine = (key: number, patch: Partial<Line>) =>
+    setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)));
+  /** One brand per entry: the brand of the other sizes already picked, if any. */
+  const brandLock = (key: number): { id: string; name: string | null } | null => {
+    const other = lines.find((l) => l.key !== key && l.productId);
+    const p = other ? byId(other.productId) : undefined;
+    return p ? { id: p.brand_id ?? '', name: p.brand_name ?? null } : null;
+  };
 
   async function load() {
     // The bottle charge is a price, not something the plant makes.
@@ -117,55 +135,71 @@ export default function Production() {
   }
   useEffect(() => { load().catch((e) => setError(e.message)); }, []);
 
-  // The batch number the same brand used that day (13 Nov 2026).
+  // The batch number the same brand used that day (13 Nov 2026), from the first size picked.
+  const firstId = first?.id ?? '';
   useEffect(() => {
-    if (!productId) { setBatchHint(null); return; }
-    api.get<NonNullable<typeof batchHint>>(`/api/production/batch-suggestion?productId=${productId}${madeOn ? `&day=${madeOn}` : ''}`)
+    if (!firstId) { setBatchHint(null); return; }
+    api.get<NonNullable<typeof batchHint>>(`/api/production/batch-suggestion?productId=${firstId}${madeOn ? `&day=${madeOn}` : ''}`)
       .then(setBatchHint).catch(() => setBatchHint(null));
-  }, [productId, madeOn]);
+  }, [firstId, madeOn]);
   const batchShown = batchTouched ? batch : (batchHint?.suggested ?? '');
-  const needsBatch = !!product && bpc > 0;
+  const needsBatch = chosen.some((l) => bpcOf(l.productId) > 0);
 
-  // Check the bill of material against stock before anything is committed.
+  // Check the recipes of every size together against stock before anything is committed.
+  const wanted = chosen.map((l) => ({ productId: l.productId, bottles: bottlesOf(l), jugsScrapped: Number(l.scrapped) || 0 }))
+    .filter((l) => l.bottles > 0);
+  const wantedKey = JSON.stringify(wanted);
   useEffect(() => {
-    if (!productId || bottles <= 0) { setCheck(null); return; }
-    api.get<Feasibility>(`/api/production/feasibility?productId=${productId}&bottles=${bottles}`)
+    if (wanted.length === 0) { setCheck(null); return; }
+    api.post<Feasibility>('/api/production/set-feasibility', { lines: wanted })
       .then(setCheck)
       .catch(() => setCheck(null));
-  }, [productId, bottles]);
+  }, [wantedKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const emptyLines = chosen.filter((l) => bottlesOf(l) <= 0);
 
   async function run(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true); setError(null); setMsg(null);
     try {
       const result = await api.post<{
+        runs: Array<{ productName: string; bottles: number }>;
         bottlesProduced: number; materialCostCents: number;
         empties?: { drawn: number; scrapped: number; left: number } | null;
       }>(
-        '/api/production',
+        '/api/production/set',
         {
-          productId,
-          cases: Number(cases) || 0,
-          looseBottles: Number(loose) || 0,
+          lines: chosen.map((l) => ({
+            productId: l.productId,
+            cases: bpcOf(l.productId) > 0 ? Number(l.cases) || 0 : 0,
+            looseBottles: Number(l.loose) || 0,
+            jugsScrapped: byId(l.productId)?.is_returnable ? (Number(l.scrapped) || 0) : 0,
+          })),
           operator: operator || undefined,
           productionDate: madeOn || null,
-          jugsScrapped: isJug ? (Number(scrapped) || 0) : 0,
           batchCode: batchShown.trim() || null,
         },
       );
       const e = result.empties;
+      const sizes = result.runs.map((r) => `${r.productName} ${r.bottles}`).join(', ');
       setMsg(
-        `Produced ${result.bottlesProduced} bottles. Materials cost ` +
-        `${money(result.materialCostCents)}, drawn from the oldest stock batches first.` +
-        (e ? ` ${e.drawn} empties used${e.scrapped ? ` (${e.scrapped} scrapped)` : ''}; ` +
-          `${e.left} left on record${e.left < 0 ? ' - below zero: record the empties brought back, or count them' : ''}.` : ''),
+        `Recorded ${result.runs.length === 1 ? '1 size' : `${result.runs.length} sizes`}`
+        + `${batchShown.trim() ? ` on batch ${batchShown.trim()}` : ''}: ${sizes} bottles. Materials cost `
+        + `${money(result.materialCostCents)}, drawn from the oldest stock batches first.`
+        + (e ? ` ${e.drawn} empties used${e.scrapped ? ` (${e.scrapped} scrapped)` : ''}; `
+          + `${e.left} left on record${e.left < 0 ? ' - below zero: record the empties brought back, or count them' : ''}.` : ''),
       );
-      setCases(''); setLoose(''); setMadeOn(''); setScrapped(''); setBatch(''); setBatchTouched(false);
+      setLines([newLine()]); setMadeOn(''); setBatch(''); setBatchTouched(false);
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not record the production run');
     } finally { setBusy(false); }
   }
+
+  const q = find.trim().toLowerCase();
+  const shownRuns = q
+    ? runs.filter((r) => (r.batch_code ?? '').toLowerCase().includes(q) || (r.product_name ?? '').toLowerCase().includes(q))
+    : runs;
 
   return (
     <>
@@ -173,6 +207,7 @@ export default function Production() {
       <p className="subtitle">
         A run consumes raw materials from the oldest batches first and adds the
         finished bottles to stock. A 5-gallon run also uses one empty jug per jug filled.
+        Enter every size made on one batch number together: each size is saved as its own run.
       </p>
 
       {error && <div className="notice error">{error}</div>}
@@ -182,32 +217,6 @@ export default function Production() {
         <h2 style={{ marginTop: 0 }}>New production run</h2>
         <form onSubmit={run}>
           <div className="row">
-            <div className="field" style={{ flex: '1 1 240px' }}>
-              <label htmlFor="p">Product</label>
-              <select id="p" required value={productId} style={{ width: '100%' }}
-                      onChange={(e) => { setProductId(e.target.value); setCases(''); setLoose(''); }}>
-                <option value="">Select a product…</option>
-                {products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-              </select>
-            </div>
-
-            {product && bpc > 0 && (
-              <div className="field">
-                <label htmlFor="c">Cases produced</label>
-                <input id="c" type="number" min="0" style={{ width: 120 }} value={cases}
-                       onChange={(e) => setCases(e.target.value)} />
-                <div className="muted small">{bpc} bottles per case</div>
-              </div>
-            )}
-
-            <div className="field">
-              <label htmlFor="l">
-                {bpc > 0 ? 'Loose bottles (part case)' : 'Bottles produced'}
-              </label>
-              <input id="l" type="number" min="0" style={{ width: 150 }} value={loose}
-                     onChange={(e) => setLoose(e.target.value)} />
-            </div>
-
             <div className="field">
               <label htmlFor="bn">Batch number{needsBatch ? '' : ' (optional)'}</label>
               <input id="bn" value={batchShown} style={{ width: 150 }} required={needsBatch}
@@ -219,7 +228,6 @@ export default function Production() {
                 <div className="small bad-text">The {batchHint.brand ?? 'other'} run that day used {batchHint.suggested}.</div>
               )}
             </div>
-
             <div className="field">
               <label htmlFor="op">Operator</label>
               <input id="op" value={operator} onChange={(e) => setOperator(e.target.value)} />
@@ -232,25 +240,86 @@ export default function Production() {
             </div>
           </div>
 
-          {isJug && (
-            <div className="row">
-              <div className="field">
-                <label htmlFor="js">Jugs scrapped on this run</label>
-                <input id="js" type="number" min="0" style={{ width: 150 }} value={scrapped}
-                       onChange={(e) => setScrapped(e.target.value)} />
-                <div className="muted small">Taken from the empties but found unusable: a business loss.</div>
-              </div>
-            </div>
-          )}
+          <table className="run-lines" style={{ marginTop: 8 }}>
+            <thead>
+              <tr><th>Product and size</th><th>Cases</th><th>Loose bottles</th><th className="num">Bottles</th><th aria-label="Remove" /></tr>
+            </thead>
+            <tbody>
+              {lines.map((l, i) => {
+                const p = byId(l.productId);
+                const lbpc = bpcOf(l.productId);
+                const lock = brandLock(l.key);
+                const taken = new Set(lines.filter((x) => x.key !== l.key).map((x) => x.productId));
+                const options = products.filter((x) => !taken.has(x.id) && (!lock || (x.brand_id ?? '') === lock.id));
+                return (
+                  <Fragment key={l.key}>
+                    <tr>
+                      <td style={{ minWidth: 240 }}>
+                        <select aria-label={`Size ${i + 1}`} required={i === 0} value={l.productId} style={{ width: '100%' }}
+                                onChange={(e) => setLine(l.key, { productId: e.target.value, cases: '', loose: '', scrapped: '' })}>
+                          <option value="">Select a product…</option>
+                          {options.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+                        </select>
+                      </td>
+                      <td>
+                        {p && lbpc > 0 ? (
+                          <>
+                            <input type="number" min="0" aria-label={`${p.name} cases`} style={{ width: 100 }} value={l.cases}
+                                   onChange={(e) => setLine(l.key, { cases: e.target.value })} />
+                            <div className="muted small">{lbpc} a case</div>
+                          </>
+                        ) : <span className="muted small">{p ? 'in bottles' : ''}</span>}
+                      </td>
+                      <td>
+                        <input type="number" min="0" aria-label={p ? `${p.name} ${lbpc > 0 ? 'loose bottles' : 'bottles'}` : `Size ${i + 1} bottles`}
+                               style={{ width: 110 }} value={l.loose} disabled={!p}
+                               placeholder={p && lbpc === 0 ? 'bottles' : ''}
+                               onChange={(e) => setLine(l.key, { loose: e.target.value })} />
+                      </td>
+                      <td className="num">{p ? bottlesOf(l) : ''}</td>
+                      <td className="num">
+                        {lines.length > 1 && (
+                          <button type="button" className="link-button bad-text" aria-label={`Remove size ${i + 1}`}
+                                  onClick={() => setLines((ls) => ls.filter((x) => x.key !== l.key))}>Remove</button>
+                        )}
+                      </td>
+                    </tr>
+                    {p?.is_returnable && (
+                      <tr>
+                        <td colSpan={5}>
+                          <div className="field" style={{ margin: '0 0 4px' }}>
+                            <label htmlFor={`js-${l.key}`}>Jugs scrapped on this run</label>
+                            <input id={`js-${l.key}`} type="number" min="0" style={{ width: 150 }} value={l.scrapped}
+                                   onChange={(e) => setLine(l.key, { scrapped: e.target.value })} />
+                            <div className="muted small">Taken from the empties but found unusable: a business loss.</div>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
+                );
+              })}
+            </tbody>
+          </table>
+          <div className="row" style={{ alignItems: 'center', gap: 12, marginTop: 6 }}>
+            <button type="button" className="secondary" disabled={lines.some((l) => !l.productId)}
+                    onClick={() => setLines((ls) => [...ls, newLine()])}>+ Add another size</button>
+            {first && (
+              <span className="muted small">
+                {first.brand_name ? `${first.brand_name} sizes only` : 'Same brand only'}: other brands have batch numbers of their own, so enter them separately.
+              </span>
+            )}
+          </div>
 
           {bottles > 0 && (
             <p className="small">
               Total output: <strong>{bottles} bottles</strong>
+              {chosen.length > 1 && <> across {chosen.length} sizes</>}
             </p>
           )}
 
           {check?.empties && (() => {
-            const need = check.empties.needed + (Number(scrapped) || 0);
+            const need = check.empties.needed;
             const short = Math.max(need - check.empties.onRecord, 0);
             return (
               <div className={`notice ${short > 0 ? 'warn' : 'info'}`}>
@@ -298,9 +367,9 @@ export default function Production() {
                 <span>{money(check.estimatedCostCents)}</span>
               </div>
 
-              {check.components.length === 0 && (
+              {(check.noRecipe?.length ?? 0) > 0 && (
                 <div className="notice warn">
-                  This product has no bill of material, so nothing can be costed or
+                  {check.noRecipe!.join(', ')} {check.noRecipe!.length === 1 ? 'has' : 'have'} no bill of material, so nothing can be costed or
                   consumed. Set one up before running production.
                 </div>
               )}
@@ -313,14 +382,23 @@ export default function Production() {
             </>
           )}
 
-          <button disabled={busy || !check?.canProduce || (needsBatch && !batchShown.trim())} style={{ marginTop: 12 }}>
-            {busy ? 'Recording…' : 'Record production run'}
+          {emptyLines.length > 0 && (
+            <p className="small bad-text">Enter how many were made of {emptyLines.map((l) => byId(l.productId)?.name).join(', ')}, or remove {emptyLines.length === 1 ? 'that size' : 'those sizes'}.</p>
+          )}
+          <button disabled={busy || !check?.canProduce || emptyLines.length > 0 || (needsBatch && !batchShown.trim())} style={{ marginTop: 12 }}>
+            {busy ? 'Recording…' : chosen.length > 1 ? `Record ${chosen.length} sizes` : 'Record production run'}
           </button>
         </form>
       </div>
 
       <div className="panel">
-        <h2 style={{ marginTop: 0 }}>Recent runs</h2>
+        <div className="panel-head">
+          <h2 style={{ marginTop: 0 }}>Recent runs</h2>
+          <div className="field" style={{ margin: 0 }}>
+            <label htmlFor="rr-find">Find batch or product</label>
+            <input id="rr-find" value={find} placeholder="e.g. 2611" onChange={(e) => setFind(e.target.value)} />
+          </div>
+        </div>
         <table>
           <thead>
             <tr>
@@ -330,7 +408,7 @@ export default function Production() {
             </tr>
           </thead>
           <tbody>
-            {runs.map((r) => (
+            {shownRuns.map((r) => (
               <Fragment key={r.id}>
               <tr>
                 <td>{when(r.batch_date)}{r.run_number ? <div className="muted small">PR-{String(r.run_number).padStart(4, '0')}</div> : null}</td>
@@ -424,6 +502,7 @@ export default function Production() {
           </tbody>
         </table>
         {runs.length === 0 && <p className="muted">No production runs recorded yet.</p>}
+        {runs.length > 0 && shownRuns.length === 0 && <p className="muted">No runs match "{find.trim()}".</p>}
       </div>
     </>
   );

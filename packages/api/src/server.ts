@@ -917,7 +917,10 @@ export async function buildServer(db: Db) {
   }
 
   app.get('/api/customers', { preHandler: allow('admin', 'user', 'driver') },
-    async () => customers.listSelectableCustomers(db));
+    async (req) => customers.listSelectableCustomers(db, {
+      inactive: (req.session?.role === 'admin' || req.session?.role === 'user')
+        && ((req.query ?? {}) as { inactive?: string }).inactive === '1',
+    }));
 
   app.post('/api/customers', { preHandler: allow('admin', 'user') },
     async (req) => customers.createCustomer(db, actorOf(req), req.body as never));
@@ -928,6 +931,10 @@ export async function buildServer(db: Db) {
 
   app.get('/api/customers/:id', { preHandler: allow('admin', 'user') },
     async (req) => customers.getCustomer(db, (req.params as { id: string }).id));
+
+  // Mark inactive / active again (2 Dec 2026): the office or an administrator.
+  app.post('/api/customers/:id/active', { preHandler: allow('admin', 'user') },
+    async (req) => customers.setCustomerActive(db, actorOf(req), (req.params as { id: string }).id, req.body as never));
 
   app.post('/api/customers/merge', { preHandler: allow('admin') },
     async (req) => customers.mergeCustomers(db, actorOf(req), req.body as never));
@@ -1884,6 +1891,13 @@ export async function buildServer(db: Db) {
 
   app.post('/api/production', { preHandler: allow('admin', 'user') },
     async (req) => inventory.completeProduction(db, actorOf(req), req.body as never));
+
+  // A whole batch in one entry: several sizes, one batch number (2 Dec 2026).
+  app.post('/api/production/set', { preHandler: allow('admin', 'user') },
+    async (req) => inventory.completeProductionSet(db, actorOf(req), req.body as never));
+  app.post('/api/production/set-feasibility', { preHandler: allow('admin', 'user') },
+    async (req) => inventory.productionSetFeasibility(db,
+      (((req.body ?? {}) as { lines?: unknown[] }).lines ?? []) as never));
 
   // The batch number to suggest: the same brand's cased run that day (13 Nov 2026).
   app.get('/api/production/batch-suggestion', { preHandler: allow('admin', 'user') },

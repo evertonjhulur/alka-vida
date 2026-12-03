@@ -1,3 +1,4 @@
+import { askText } from '../components/Dialog';
 import PeoplePanel from '../components/PeoplePanel';
 import ComplimentaryPanel from '../components/ComplimentaryPanel';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -290,6 +291,28 @@ export default function CustomerRecord({ session }: { session: Session }) {
   }, [customerId]);
 
   useEffect(() => { load().catch((e) => setError(e.message)); }, [load]);
+
+  /** Mark inactive / make active again (2 Dec 2026). */
+  async function setActive(active: boolean) {
+    const name = h?.customer?.name ?? 'this customer';
+    let reason: string | null = null;
+    if (!active) {
+      reason = await askText(
+        `Mark ${name} inactive? They drop off New sale, reminders and rounds, and their portal logins stop working. `
+        + 'Their history stays, and if they owe, their monthly statement keeps going until it is cleared. Standing orders are ended. '
+        + 'Why? (optional)', { label: 'Reason', confirmLabel: 'Mark inactive' });
+      if (reason === null) return;
+    }
+    setError(null); setMsg(null);
+    try {
+      const r = await api.post<{ name: string; standingOrdersEnded: number }>(`/api/customers/${customerId}/active`, { active, reason });
+      setMsg(active ? `${r.name} is active again.`
+        : `${r.name} is now inactive.${r.standingOrdersEnded ? ` ${r.standingOrdersEnded} standing order${r.standingOrdersEnded === 1 ? '' : 's'} ended.` : ''}`);
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not change it');
+    }
+  }
 
   /* ---------- the Transactions tab: one list, filters, sort, ticks (12 Oct 2026) ---------- */
   const today = todayInJamaica();
@@ -714,7 +737,7 @@ export default function CustomerRecord({ session }: { session: Session }) {
                     : c.payment_terms ? `Terms: ${c.payment_terms}` : null,
                   c.delivery_days?.length ? `Delivers ${c.delivery_days.join(', ')}` : null,
                   c.gct_exempt ? 'GCT exempt' : null,
-                  c.active ? null : 'Closed account',
+                  c.active ? null : 'Inactive',
                 ].filter(Boolean).map((w) => <span key={w} className="chip neutral">{w}</span>)}
               </div>
             </div>
@@ -771,6 +794,19 @@ export default function CustomerRecord({ session }: { session: Session }) {
                         <span className="pop-meta">on the customers list</span>
                       </Link>
                     )}
+                    {/* Inactive (2 Dec 2026): the office or an administrator. */}
+                    {!c.is_walk_in && (c.active ? (
+                      <button type="button" role="menuitem" className="pop-item pop-button pop-danger"
+                              onClick={() => { setMoreOpen(false); void setActive(false); }}>
+                        <span>Mark inactive</span>
+                        <span className="pop-meta">history stays; can be undone</span>
+                      </button>
+                    ) : (
+                      <button type="button" role="menuitem" className="pop-item pop-button"
+                              onClick={() => { setMoreOpen(false); void setActive(true); }}>
+                        <span>Make active again</span>
+                      </button>
+                    ))}
                     {session.role === 'admin' && !c.is_walk_in && (
                       <button type="button" role="menuitem" className="pop-item pop-button"
                               onClick={() => { setReplaceOpen(true); setMoreOpen(false); }}>

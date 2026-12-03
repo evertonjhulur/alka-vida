@@ -82,7 +82,8 @@ function sizeRank(size: string | null): number {
 
 export async function siteInfo(db: Queryable): Promise<SiteInfo> {
   // Alka Vida's own products only: never a brand bottled for a customer,
-  // never the bottle charge (it is explained in words), never retired ones.
+  // never the bottle charge (it is explained in words), never retired ones,
+  // never one the office keeps off the website (2 Dec 2026).
   const rows = await db.query<{
     id: string; name: string; size: string | null; bottles_per_case: number;
     price_per_case_cents: string; price_per_bottle_cents: string; is_returnable: boolean;
@@ -90,7 +91,7 @@ export async function siteInfo(db: Queryable): Promise<SiteInfo> {
     `SELECT p.id, p.name, p.size, p.bottles_per_case, p.price_per_case_cents::text,
             p.price_per_bottle_cents::text, p.is_returnable
      FROM products p
-     WHERE p.active AND NOT (p.is_bottle_charge OR p.is_charge) AND ${ownProductSql('p')}`,
+     WHERE p.active AND p.on_website AND NOT (p.is_bottle_charge OR p.is_charge) AND ${ownProductSql('p')}`,
   );
   const products: SiteProduct[] = rows.map((r) => {
     const cased = Number(r.bottles_per_case) > 0;

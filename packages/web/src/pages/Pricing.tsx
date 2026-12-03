@@ -11,6 +11,8 @@ interface Product {
   active: boolean; isReturnable: boolean; isBottleCharge?: boolean;
   /** A charge or service, not water (25 Nov 2026). */
   isCharge?: boolean; chargeUnit?: string | null;
+  /** Listed on the website (2 Dec 2026). */
+  onWebsite?: boolean;
   unit: 'case' | 'bottle' | 'charge'; listPriceCents: number;
   tierPrices: Record<string, number>;
   brandId: string | null; brandName: string | null; brandType: string | null;
@@ -28,6 +30,8 @@ const NEW_PRODUCT = {
   kind: 'water' as 'water' | 'charge',
   /** What a charge is counted in. */
   chargeUnit: 'case',
+  /** Listed on the website (2 Dec 2026); untick to sell it by the office and portal only. */
+  onWebsite: true,
 };
 /** The usual units a charge is priced per; anything else can be typed. */
 const CHARGE_UNITS = ['case', 'bottle', 'delivery', 'trip', 'hour', 'each'];
@@ -75,6 +79,7 @@ export default function Pricing({ session }: { session: Session }) {
         pricePerCaseCents: bpc > 0 ? price : 0,
         pricePerBottleCents: bpc > 0 ? 0 : price,
         isReturnable: charge ? false : np.isReturnable,
+        onWebsite: charge ? false : np.onWebsite,
         isCharge: charge,
         chargeUnit: charge ? np.chargeUnit.trim() || 'each' : null,
         brandId: np.brandId || brands.find((b) => b.type === 'Owned' && b.active)?.id || null,
@@ -260,6 +265,17 @@ export default function Pricing({ session }: { session: Session }) {
     } finally { setBusy(false); }
   }
 
+  /** On or off the website (2 Dec 2026). The office and the portal sell it either way. */
+  async function toggleWebsite(product: Product) {
+    setBusy(true); setError(null);
+    try {
+      await api.patch(`/api/products/${product.id}`, { onWebsite: !product.onWebsite });
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not change the product');
+    } finally { setBusy(false); }
+  }
+
   async function toggleActive(product: Product) {
     setBusy(true); setError(null);
     try {
@@ -337,6 +353,15 @@ export default function Pricing({ session }: { session: Session }) {
                       {p.isBottleCharge ? ' · charged when a customer hands over fewer empties than the full 5-gallon bottles they take' : ''}
                       {!p.active ? ' · retired' : ''}
                     </div>
+                    {/* Only our own water is ever on the website. */}
+                    {p.unit !== 'charge' && !p.isBottleCharge && p.brandType !== CO_PACK && (
+                      <label className="check small" style={{ margin: '4px 0', fontWeight: 400 }}>
+                        <input type="checkbox" checked={p.onWebsite !== false} disabled={busy}
+                               style={{ width: 'auto' }} onChange={() => toggleWebsite(p)} />
+                        On the website
+                        {p.onWebsite === false && <span className="muted"> (office and customer portal only)</span>}
+                      </label>
+                    )}
                     {!p.isBottleCharge && brandSelect(p)}
                   </td>
                   <td className="num">
@@ -598,6 +623,15 @@ export default function Pricing({ session }: { session: Session }) {
                 <input id="pr" type="checkbox" checked={np.isReturnable}
                        style={{ width: 'auto' }}
                        onChange={(e) => setNp({ ...np, isReturnable: e.target.checked })} />
+              </div>
+              )}
+              {np.kind === 'water' && !brands.some((b) => b.id === np.brandId && b.type === CO_PACK) && (
+              <div className="field">
+                <label htmlFor="pw">On the website</label>
+                <input id="pw" type="checkbox" checked={np.onWebsite}
+                       style={{ width: 'auto' }}
+                       onChange={(e) => setNp({ ...np, onWebsite: e.target.checked })} />
+                <div className="muted small">{np.onWebsite ? 'Shown to the public' : 'Office and portal only'}</div>
               </div>
               )}
               <div className="field"><button disabled={busy}>{np.kind === 'charge' ? 'Add charge' : 'Add product'}</button></div>

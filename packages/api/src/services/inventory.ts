@@ -656,34 +656,110 @@ export async function completeProduction(
   const day = checkRunDay(input.productionDate);
 
   return db.tx(async (t) => {
-    const product = await t.one<{ name: string; bottles_per_case: number; is_returnable: boolean; is_charge: boolean }>(
-      `SELECT name, bottles_per_case, is_returnable, is_charge FROM products WHERE id = $1`, [input.productId],
-    );
-    if (product.is_charge) {
-      throw new RuleViolation(`${product.name} is a charge or service, not something made, so it has no production run`);
+    const r = await recordRun(t, actor, input, day, (product) => checkBatchCode(product, input.batchCode));
+    return { batchId: r.batchId, bottlesProduced: r.bottles, materialCostCents: r.materialCost, empties: r.empties };
+  });
+}
+
+/** One run inside a transaction: the product checked, its size, the batch row, and the stock movements. */
+async function recordRun(
+  t: Queryable, actor: Actor,
+  input: { productId: string; cases?: number; looseBottles?: number; operator?: string; notes?: string | null; jugsScrapped?: number | null },
+  day: string | null,
+  batchCodeFor: (product: { bottles_per_case: number; name: string }) => string | null,
+) {
+  const product = await t.maybeOne<{ name: string; bottles_per_case: number; is_returnable: boolean; is_charge: boolean; is_bottle_charge: boolean }>(
+    `SELECT name, bottles_per_case, is_returnable, is_charge, is_bottle_charge FROM products WHERE id = $1`, [input.productId],
+  );
+  if (!product) throw new RuleViolation('that product no longer exists');
+  if (product.is_charge || product.is_bottle_charge) {
+    throw new RuleViolation(`${product.name} is a charge or service, not something made, so it has no production run`);
+  }
+  const { cases, loose, bottles, scrapped } = runSize(product, input);
+  const batchCode = batchCodeFor(product);
+
+  const batch = await t.one<{ id: string }>(
+    `INSERT INTO production_batches (operator, status, notes, batch_date, jugs_scrapped, batch_code)
+     VALUES ($1,'Completed',$2, COALESCE($3::date, business_today()), $4, $5) RETURNING id`,
+    [input.operator ?? actor.name, input.notes ?? null, day, scrapped, batchCode],
+  );
+  await t.query(
+    `INSERT INTO production_batch_line_items
+       (batch_id, product_id, cases, loose_bottles, total_bottles)
+     VALUES ($1,$2,$3,$4,$5)`,
+    [batch.id, input.productId, cases, loose, bottles],
+  );
+
+  const made = await runMovements(t, actor, batch.id, input.productId, product, bottles, scrapped, day);
+
+  await audit(t, actor, 'create', 'ProductionBatch', batch.id, product.name,
+    { bottlesProduced: bottles, materialCostCents: made.materialCost, jugsScrapped: scrapped || undefined,
+      emptiesLeft: made.empties?.left, batchCode: batchCode ?? undefined });
+
+  return { batchId: batch.id, productName: product.name, bottles, materialCost: made.materialCost, empties: made.empties };
+}
+
+/**
+ * A whole batch in one entry (Everton, 2 Dec 2026: "I can't input more than
+ * 1 size of a product on the same batch code"). One batch number, operator
+ * and day for several sizes; each size is still its own run (own PR number,
+ * edited or deleted on its own), but they are recorded together or not at
+ * all. One brand per entry: the other brands have batch numbers of their own
+ * (13 Nov 2026). The batch number is required when any size comes in cases.
+ */
+export async function completeProductionSet(
+  db: Db,
+  actor: Actor,
+  input: {
+    lines: Array<{ productId: string; cases?: number; looseBottles?: number; jugsScrapped?: number | null }>;
+    batchCode?: string | null; operator?: string; notes?: string | null; productionDate?: string | null;
+  },
+): Promise<{
+  runs: Array<{ batchId: string; productName: string; bottles: number; materialCostCents: Cents }>;
+  bottlesProduced: number; materialCostCents: Cents;
+  empties: { drawn: number; scrapped: number; left: number } | null;
+}> {
+  requireRole(actor, 'admin', 'user');
+  const day = checkRunDay(input.productionDate);
+  const lines = (input.lines ?? []).filter((l) => l && l.productId);
+  if (lines.length === 0) throw new RuleViolation('add at least one size to the run');
+  const seen = new Set<string>();
+  for (const l of lines) {
+    if (seen.has(l.productId)) {
+      const p = await db.maybeOne<{ name: string }>(`SELECT name FROM products WHERE id = $1`, [l.productId]);
+      throw new RuleViolation(`${p?.name ?? 'a product'} is on this run twice: put it on one line`);
     }
-    const { cases, loose, bottles, scrapped } = runSize(product, input);
-    const batchCode = checkBatchCode(product, input.batchCode);
+    seen.add(l.productId);
+  }
+  const products = await db.query<{ id: string; name: string; brand_id: string | null; brand: string | null; bottles_per_case: number }>(
+    `SELECT p.id, p.name, p.brand_id, b.name AS brand, p.bottles_per_case
+     FROM products p LEFT JOIN brands b ON b.id = p.brand_id WHERE p.id::text = ANY($1::text[])`, [[...seen]],
+  );
+  const brands = new Set(products.map((p) => p.brand_id ?? ''));
+  if (brands.size > 1) {
+    throw new RuleViolation(`one brand per entry: ${[...new Set(products.map((p) => p.brand ?? 'no brand'))].join(' and ')} `
+      + 'have batch numbers of their own, so enter each brand on its own');
+  }
+  // Required as soon as one size is cased; then it stands for every size.
+  const cased = products.find((p) => num(p.bottles_per_case) > 0);
+  const batchCode = cased ? checkBatchCode(cased, input.batchCode) : checkBatchCode({ bottles_per_case: 0 }, input.batchCode);
 
-    const batch = await t.one<{ id: string }>(
-      `INSERT INTO production_batches (operator, status, notes, batch_date, jugs_scrapped, batch_code)
-       VALUES ($1,'Completed',$2, COALESCE($3::date, business_today()), $4, $5) RETURNING id`,
-      [input.operator ?? actor.name, input.notes ?? null, day, scrapped, batchCode],
-    );
-    await t.query(
-      `INSERT INTO production_batch_line_items
-         (batch_id, product_id, cases, loose_bottles, total_bottles)
-       VALUES ($1,$2,$3,$4,$5)`,
-      [batch.id, input.productId, cases, loose, bottles],
-    );
-
-    const made = await runMovements(t, actor, batch.id, input.productId, product, bottles, scrapped, day);
-
-    await audit(t, actor, 'create', 'ProductionBatch', batch.id, product.name,
-      { bottlesProduced: bottles, materialCostCents: made.materialCost, jugsScrapped: scrapped || undefined,
-        emptiesLeft: made.empties?.left, batchCode: batchCode ?? undefined });
-
-    return { batchId: batch.id, bottlesProduced: bottles, materialCostCents: made.materialCost, empties: made.empties };
+  return db.tx(async (t) => {
+    const runs: Array<{ batchId: string; productName: string; bottles: number; materialCostCents: Cents }> = [];
+    let empties: { drawn: number; scrapped: number; left: number } | null = null;
+    for (const l of lines) {
+      const r = await recordRun(t, actor, { ...l, operator: input.operator, notes: input.notes ?? null }, day, () => batchCode);
+      runs.push({ batchId: r.batchId, productName: r.productName, bottles: r.bottles, materialCostCents: r.materialCost });
+      if (r.empties) {
+        empties = { drawn: (empties?.drawn ?? 0) + r.empties.drawn, scrapped: (empties?.scrapped ?? 0) + r.empties.scrapped, left: r.empties.left };
+      }
+    }
+    return {
+      runs,
+      bottlesProduced: runs.reduce((a, r) => a + r.bottles, 0),
+      materialCostCents: runs.reduce((a, r) => a + r.materialCostCents, 0),
+      empties,
+    };
   });
 }
 
@@ -1042,6 +1118,65 @@ export async function editProduction(
     });
     return { bottles: size.bottles, productName: run.product_name, redone: sizeChanged };
   });
+}
+
+/**
+ * The materials check for a whole batch entry (2 Dec 2026): every size's
+ * recipe added together, so a material two sizes share (caps, say) is
+ * checked against stock once, for the total. Per-size recipes missing are
+ * named, since such a size can be neither costed nor recorded.
+ */
+export async function productionSetFeasibility(
+  db: Db,
+  lines: Array<{ productId: string; bottles: number; jugsScrapped?: number }>,
+): Promise<Awaited<ReturnType<typeof productionFeasibility>> & { noRecipe: string[] }> {
+  const want = lines.filter((l) => l?.productId && Number(l.bottles) > 0);
+  const need = new Map<string, number>();
+  const noRecipe: string[] = [];
+  let jugsNeeded = 0;
+  for (const l of want) {
+    const bom = await db.query<{ raw_material_id: string; quantity: number }>(
+      `SELECT b.raw_material_id, b.quantity FROM bom_line_items b
+       JOIN raw_materials rm ON rm.id = b.raw_material_id
+       WHERE b.product_id::text = $1 AND NOT rm.is_returnable_jug`, [l.productId]);
+    const p = await db.maybeOne<{ name: string; is_returnable: boolean }>(
+      `SELECT name, is_returnable FROM products WHERE id::text = $1`, [l.productId]);
+    if (bom.length === 0) noRecipe.push(p?.name ?? 'a product');
+    for (const c of bom) need.set(c.raw_material_id, (need.get(c.raw_material_id) ?? 0) + num(c.quantity) * Number(l.bottles));
+    if (p?.is_returnable) jugsNeeded += Number(l.bottles) + Math.max(0, Number(l.jugsScrapped) || 0);
+  }
+  const mats = need.size ? await db.query<{ id: string; name: string; unit_of_measure: string; quantity_on_hand: number }>(
+    `SELECT id, name, unit_of_measure, quantity_on_hand FROM raw_materials WHERE id::text = ANY($1::text[]) ORDER BY name`,
+    [[...need.keys()]]) : [];
+  const components = [];
+  let estimatedCostCents = 0;
+  for (const m of mats) {
+    const required = need.get(m.id) ?? 0;
+    const onHand = num(m.quantity_on_hand);
+    let cost = 0;
+    let outstanding = required;
+    for (const b of await openBatches(db, m.id)) {
+      if (outstanding <= 0) break;
+      const take = Math.min(b.quantityRemaining, outstanding);
+      cost += Math.round(take * b.unitCostCents);
+      outstanding -= take;
+    }
+    estimatedCostCents += cost;
+    components.push({
+      rawMaterialId: m.id, name: m.name, unitOfMeasure: m.unit_of_measure,
+      required: Math.round(required * 1000) / 1000, onHand,
+      shortfall: Math.max(Math.round((required - onHand) * 1000) / 1000, 0),
+      estimatedCostCents: cost,
+    });
+  }
+  const jug = jugsNeeded > 0 ? await jugMaterial(db) : null;
+  const empties = jug
+    ? { onRecord: jug.onHand, needed: jugsNeeded, short: Math.max(jugsNeeded - jug.onHand, 0), material: jug.name }
+    : null;
+  return {
+    canProduce: want.length > 0 && noRecipe.length === 0 && components.every((c) => c.shortfall === 0),
+    estimatedCostCents, empties, components, noRecipe,
+  };
 }
 
 /**

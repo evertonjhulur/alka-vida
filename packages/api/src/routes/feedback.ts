@@ -18,6 +18,7 @@ import * as messaging from '../services/messaging.ts';
 import * as payments from '../services/payments.ts';
 import * as recurring from '../services/recurring.ts';
 import * as audits from '../services/audits.ts';
+import { renderCountSheetPdf } from '../services/countsheet.ts';
 import * as reports from '../services/reports.ts';
 import * as documents from '../services/documents.ts';
 import * as invitations from '../services/invitations.ts';
@@ -156,6 +157,17 @@ export function registerFeedbackRoutes(
 
   app.get('/api/stock/snapshot', office, async (req) =>
     audits.stockSnapshot(db, (req.query as { asOf?: string }).asOf || null));
+
+  // The printed count sheet (2 Dec 2026): every product and material with
+  // blank boxes and no system figures, to carry onto the floor. Opens in the
+  // browser's viewer, which prints it.
+  app.get('/api/stock/count-sheet.pdf', office, async (_req, reply) => {
+    const doc = await renderCountSheetPdf(db);
+    return reply
+      .header('content-type', 'application/pdf')
+      .header('content-disposition', `inline; filename="${doc.filename}"`)
+      .send(doc.pdf);
+  });
 
   // Several counts in one go, from the count sheet. Each is checked on its
   // own; the ones that pass are saved and the rest come back with why.
