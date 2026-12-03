@@ -399,7 +399,7 @@ export async function cycleMoveCheck(t: Queryable, invoiceId: string): Promise<C
   if (cycle !== 'Weekly' && cycle !== 'Monthly') {
     return { ok: false, why: `${inv.customer_name} is invoiced at each delivery, not weekly or monthly` };
   }
-  if (await t.maybeOne(`SELECT 1 FROM delivery_stops WHERE invoice_id = $1`, [invoiceId])) {
+  if (await t.maybeOne(`SELECT 1 FROM delivery_stops WHERE invoice_id = $1 LIMIT 1`, [invoiceId])) {
     return { ok: false, why: 'it was raised by a delivery on a round; only counter sales and collections can be moved' };
   }
   if (await t.maybeOne(

@@ -68,7 +68,10 @@ function wrap(
     },
     async maybeOne(sql, params = []) {
       const rows = await runner(sql, params);
-      if (rows.length > 1) {
+      // "SELECT 1 FROM ... WHERE ..." only asks whether a row exists; several
+      // matching is still a yes (3 Dec 2026: a monthly invoice raised from
+      // five stops would not open). Anything else must be unique.
+      if (rows.length > 1 && !/^\s*SELECT\s+1\b/i.test(sql)) {
         throw new QueryError(`expected at most 1 row, got ${rows.length}`, sql, params);
       }
       return (rows[0] ?? null) as never;

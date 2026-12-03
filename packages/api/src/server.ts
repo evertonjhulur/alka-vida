@@ -1541,7 +1541,10 @@ export async function buildServer(db: Db) {
       return rest;
     }
     // Can it go back onto the customer's weekly / monthly invoice? (2 Dec 2026)
-    if (inv && req.session?.role === 'admin') return { ...inv, cycleMove: await cycleMoveCheck(db, id) };
+    // The check only decides whether a button shows: it never stops the invoice opening.
+    if (inv && req.session?.role === 'admin') {
+      return { ...inv, cycleMove: await cycleMoveCheck(db, id).catch((e: Error) => ({ ok: false as const, why: e.message })) };
+    }
     return inv;
   });
 

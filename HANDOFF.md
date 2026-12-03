@@ -4120,3 +4120,18 @@ order' and the ... appears next to each order." Agreed and built.
   numbers link to ?tab=orders&order=<id>, which opens the order at once.
 - Tests: orderinvoicelink.test.ts (1). API 822 pass, web 19, build clean.
   Checked on screen against a local copy.
+
+## Invoice would not open: "expected at most 1 row, got 5" (3 Dec 2026)
+
+An admin opening a weekly/monthly period invoice raised from several round
+stops got "Something went wrong: expected at most 1 row, got 5 SQL: SELECT 1
+FROM delivery_stops WHERE invoice_id = $1". Cause: cycleMoveCheck (2 Dec,
+"take back onto the period invoice") used maybeOne for an existence check.
+- db/index.ts maybeOne: a query starting "SELECT 1" is an existence check;
+  several rows is a yes (first row returned). Every other query is still
+  strict. This also covers the other "SELECT 1" checks that could match
+  several rows (comp_pending lines, auto_emails resends, etc.).
+- cycles.ts: that check has LIMIT 1 too.
+- server.ts GET /api/invoices/:id: a failing cycleMoveCheck no longer stops
+  the invoice opening (it only decides whether the button shows).
+- Test: maybeoneexists.test.ts. API 823 pass.
