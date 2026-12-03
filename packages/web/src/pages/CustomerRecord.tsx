@@ -13,7 +13,6 @@ import CustomerForm, { customerToForm, formToPayload, BLANK_CUSTOMER, type Custo
 import LocationPinsPanel from '../components/LocationPinsPanel';
 import { AddressesPanel, BrandsPanel, SpecialPricesPanel } from '../components/CustomerExtras';
 import { BatchBar, MultiStatusSelect, SortTh, StatusSelect, TickAllTh, TickTd, passes, useSort, useTicks } from '../components/ListTools';
-import { ORDER_STAGES, orderStage } from '../lib/orderStatus';
 import { STATE_TONE, invoiceMatches, invoiceState } from '../lib/invoiceState';
 import { downloadCsv, dollars } from '../lib/csv';
 import { buildTransactions, type Tx } from '../lib/transactions';
@@ -21,6 +20,7 @@ import { PaymentFixPanel, PaymentMenu, usePaymentFix, viewPaymentReceipt } from 
 import { gctTotal } from '../lib/gct';
 import BottleHistory from '../components/BottleHistory';
 import { CustomerReminders } from './ReminderHistory';
+import Orders from './Orders';
 
 interface Customer {
   id: string; name: string; phone: string; email: string;
@@ -90,8 +90,6 @@ interface PayRow {
   reference: string | null; receipt_number: string | null; invoice_id: string | null;
   invoice_number: string | null; is_reversal: boolean; reversed: boolean; order_number: string | null;
 }
-/** The same five statuses as the Orders screen (15 Oct 2026). */
-const ORDER_FILTERS: ReadonlyArray<readonly [string, string]> = [['', 'Any status'], ...ORDER_STAGES];
 /** The Transactions tab (12 Oct 2026): one list of invoices, payments and credit notes. */
 const TX_TYPES = [
   ['', 'All transactions'], ['invoice', 'Invoices'], ['payment', 'Payments received'], ['credit', 'Credit notes'],
@@ -249,7 +247,6 @@ export default function CustomerRecord({ session }: { session: Session }) {
   const [invRows, setInvRows] = useState<InvRow[]>([]);
   const [payRows, setPayRows] = useState<PayRow[]>([]);
   const [addresses, setAddresses] = useState<Address[]>([]);
-  const [ordStatus, setOrdStatus] = useState<string[]>([]);
   /** The Transactions tab's filters (12 Oct 2026). */
   const [txType, setTxType] = useState<string[]>([]);
   const [txStatus, setTxStatus] = useState<string[]>([]);
@@ -354,14 +351,6 @@ export default function CustomerRecord({ session }: { session: Session }) {
   const tickedPayRows = tickedTx.filter((t) => t.kind === 'payment' && t.reversed !== 'all')
     .flatMap((t) => (t.rows ?? []).filter((r) => !r.reversed && Number(r.amount_cents) > 0).map((r) => r.id));
   const filtered = !!(txType.length || txStatus.length || txRange);
-
-  const ordRows = (h?.orders ?? []).filter((o) => passes(ordStatus, (v) => orderStage(o) === v));
-  const ordSort = useSort(ordRows, {
-    number: (o) => o.order_number,
-    date: (o) => date(o.fulfilled_on ?? o.requested_delivery_date ?? o.order_date),
-    how: (o) => o.delivery_mode, total: (o) => Number(o.grand_total_cents),
-    status: (o) => (o.needs_review ? 'Needs approval' : o.status),
-  });
 
   // Arriving from Invoices with "Receive payment" (?pay=id,id): the payment
   // form opens with those invoices ticked to be paid in full.
@@ -641,7 +630,9 @@ export default function CustomerRecord({ session }: { session: Session }) {
             <tr key={o.id}>
               <td className="lead">
                 <span>
-                  <Link to={`/orders?find=${o.order_number}`}>{o.order_number}</Link>
+                  {/* Opens the order on the Orders tab: Change the order while it
+                      waits, its invoice once delivered (3 Dec 2026). */}
+                  <Link to={`/customers/${c.id}?tab=orders&order=${o.id}`}>{o.order_number}</Link>
                   {o.lines_summary && <div className="muted small">{o.lines_summary.replace(/Alka Vida\s+/gi, '')}</div>}
                   {o.source === 'Portal' && <div className="muted small">placed by the customer</div>}
                   {o.customer_po && <div className="muted small">PO {o.customer_po}</div>}
@@ -1162,50 +1153,15 @@ export default function CustomerRecord({ session }: { session: Session }) {
       )}
 
       {tab === 'orders' && (
-        <div className="panel phone-cards">
+        <>
           <div className="panel-head">
             <h2>Orders</h2>
             <Link className="small" to={`/orders/new?customer=${c.id}`}>New order for {c.name}</Link>
           </div>
-          <div className="row">
-            <MultiStatusSelect id="c-ord-st" value={ordStatus} onChange={setOrdStatus} options={ORDER_FILTERS} />
-          </div>
-          <table>
-            <thead>
-              <tr>
-                <SortTh label="Order" k="number" sort={ordSort.sort} onSort={ordSort.onSort} />
-                <SortTh label="Date" k="date" sort={ordSort.sort} onSort={ordSort.onSort} />
-                <SortTh label="How" k="how" sort={ordSort.sort} onSort={ordSort.onSort} />
-                <SortTh label="Total" k="total" sort={ordSort.sort} onSort={ordSort.onSort} className="num" />
-                <SortTh label="Status" k="status" sort={ordSort.sort} onSort={ordSort.onSort} />
-              </tr>
-            </thead>
-            <tbody>
-              {ordSort.sorted.map((o) => (
-                <tr key={o.id}>
-                  <td className="lead">
-                    <span>
-                      <Link to={`/orders?find=${o.order_number}`}>{o.order_number}</Link>
-                      {o.lines_summary && <div className="muted small">{o.lines_summary.replace(/Alka Vida\s+/gi, '')}</div>}
-                      {o.customer_po && <div className="muted small">PO {o.customer_po}</div>}
-                    </span>
-                    <span className={`chip ${statusTone(o.status)} phone-only`}>{o.needs_review ? 'Needs approval' : o.status}</span>
-                  </td>
-                  <td data-label="Date">{when(o.fulfilled_on ?? o.requested_delivery_date ?? o.order_date)}</td>
-                  <td data-label="How" className="small">{o.delivery_mode === 'Pickup' ? 'Collection' : o.delivery_mode}</td>
-                  <td data-label="Total" className="num money">{money(Number(o.grand_total_cents))}</td>
-                  <td className="on-desktop">
-                    <span className={`chip ${o.needs_review ? 'warn' : statusTone(o.status)}`}>{o.needs_review ? 'Needs approval' : o.status}</span>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {ordSort.sorted.length === 0 && <p className="muted">{h.orders.length ? 'No order in that status.' : 'No orders yet.'}</p>}
-          {h.orders.length >= 60 && (
-            <p className="muted small">The most recent 60. The Orders screen has the rest.</p>
-          )}
-        </div>
+          {/* The Orders screen's own list, for this customer: the same ⋯ menu
+              and panels, and the order number opens the order (3 Dec 2026). */}
+          <Orders customerId={c.id} onChanged={() => { void load(); }} />
+        </>
       )}
 
       {tab === 'standing' && (

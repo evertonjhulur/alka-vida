@@ -1,8 +1,8 @@
-import { Fragment, useEffect, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, getSession } from '../lib/api';
 import { openSend } from '../lib/send';
-import { askText } from '../components/Dialog';
+import { ask, askText } from '../components/Dialog';
 import { BatchBar, MultiStatusSelect, SortTh, TickAllTh, TickTd, passes, useSort, useTicks } from '../components/ListTools';
 import { OPEN_STAGES, ORDER_STAGES, STAGE_WORDS, orderStage, type OrderStage } from '../lib/orderStatus';
 import { downloadCsv, dollars } from '../lib/csv';
@@ -50,6 +50,8 @@ interface Order {
   confirmation_email?: { at: string; to: string | null; ok: boolean; detail: string | null } | null;
   /** A delivery order with no round (25 Nov 2026), and why it came off one. */
   needs_round?: boolean; off_round_note?: string | null;
+  /** Its invoice, once it has one (3 Dec 2026): the order number opens it. */
+  invoice_id?: string | null;
 }
 
 /** Not on a round: waiting with none, or delivered / cancelled without ever being on one (25 Nov 2026). */
@@ -156,17 +158,25 @@ function origin(o: Order): string {
   return `${o.source === 'Portal' ? 'ordered online' : 'placed'} ${day(o.order_date)}`;
 }
 
-export default function Orders() {
+/**
+ * The Orders screen, or (3 Dec 2026) one customer's orders on their page:
+ * "in the customers order screen why is the additional step necessary to
+ * perform tasks on the order?" The customer page shows this same list, with
+ * the same ⋯ menu and panels, for that customer only.
+ */
+export default function Orders({ customerId, onChanged }: { customerId?: string; onChanged?: () => void } = {}) {
+  const embedded = !!customerId;
   const takeCard = useTakeCard();
   const navigate = useNavigate();
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
+  const editRef = useRef<HTMLDivElement | null>(null);
   const [orders, setOrders] = useState<Order[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const [find, setFind] = useState(params.get('find') ?? '');
-  const [show, setShow] = useState<string[]>(params.get('find') ? [] : [...OPEN_STAGES]);
+  const [show, setShow] = useState<string[]>(params.get('find') || customerId ? [] : [...OPEN_STAGES]);
   /** A date range (team feedback, point 10.1), on the delivery date or the day placed. */
   const [range, setRange] = useState({ from: '', to: '', by: 'delivery' as 'delivery' | 'placed' });
   const [poEdit, setPoEdit] = useState('');
@@ -208,11 +218,13 @@ export default function Orders() {
     // found too; otherwise the latest 500 are filtered here.
     const q = when === 'range' && (range.from || range.to)
       ? `&from=${range.from}&to=${range.to}&dateBy=${range.by}` : '';
-    const list = await api.get<Order[]>(`/api/orders?limit=500${q}`);
+    const list = await api.get<Order[]>(`/api/orders?limit=500${q}${customerId ? `&customerId=${customerId}` : ''}`);
     setOrders(list);
+    if (embedded) return list;
     // New online orders on screen now count as seen: the menu count clears.
     const unseen = list.filter((o) => o.source === 'Portal' && !o.seen_at && o.status !== 'Cancelled').map((o) => o.id);
     if (unseen.length) void api.post('/api/orders/seen', { ids: unseen }).catch(() => {});
+    return list;
   }
   async function markReady(o: Order, ready: boolean) {
     setMenuFor(null); setBusy(true); setError(null); setMsg(null);
@@ -220,6 +232,7 @@ export default function Orders() {
       await api.post(`/api/orders/${o.id}/ready`, { ready });
       setMsg(ready ? `${o.order_number} is marked Ready.` : `${o.order_number} is back to Pending.`);
       await load();
+      onChanged?.();
     } catch (e) { setError(e instanceof Error ? e.message : 'Could not change it'); } finally { setBusy(false); }
   }
   // Delivered short, nothing more to come (27 Nov 2026).
@@ -230,9 +243,31 @@ export default function Orders() {
       setMsg(`${r.orderNumber} is closed as delivered: nothing more to come.`
         + (r.stopsRemoved ? ' The rest was taken off its round.' : ''));
       await load();
+      onChanged?.();
     } catch (e) { setError(e instanceof Error ? e.message : 'Could not close it'); } finally { setBusy(false); }
   }
-  useEffect(() => { load().catch((e) => setError(e.message)); }, [when, range.from, range.to, range.by]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    load().then((list) => {
+      // Arriving with ?order=<id> (the customer page's overview): open it at once.
+      const want = params.get('order');
+      const o = want ? list.find((x) => x.id === want) : null;
+      if (o) {
+        const p2 = new URLSearchParams(params); p2.delete('order'); setParams(p2, { replace: true });
+        openOrder(o);
+      }
+    }).catch((e) => setError(e.message));
+  }, [when, range.from, range.to, range.by]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /**
+   * The order number (Everton, 3 Dec 2026: "the link to the order should take
+   * us to the screen to change this order"): a waiting order opens Change the
+   * order; one that is delivered opens its invoice; otherwise its ⋯ menu.
+   */
+  function openOrder(o: Order) {
+    if (o.status === 'Pending') { void startEdit(o); return; }
+    if (o.invoice_id) { navigate(`/invoices/${o.invoice_id}`); return; }
+    setMenuFor(o.id);
+  }
 
   // A click anywhere else closes the ⋯ menu.
   useEffect(() => {
@@ -274,7 +309,8 @@ export default function Orders() {
       setModeEdit(o.delivery_mode === 'Pickup' ? 'Pickup' : 'Delivery');
       setAddrs(await api.get<Addr[]>(`/api/customers/${o.customer_id}/addresses`).catch(() => []));
       setEditing(o);
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      if (embedded) setTimeout(() => editRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 0);
+      else window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not open that order');
     }
@@ -344,6 +380,7 @@ export default function Orders() {
         + (r.warnings?.length ? ` ${r.warnings.join(' ')}` : ''));
       setEditing(null);
       await load();
+      onChanged?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save the order');
     } finally { setBusy(false); }
@@ -422,6 +459,7 @@ export default function Orders() {
       setMsg(await what());
       setOpen(null);
       await load();
+      onChanged?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : fallback);
     } finally { setBusy(false); }
@@ -497,6 +535,7 @@ export default function Orders() {
   const ticks = useTicks(page.map((o) => o.id));
   const picked = page.filter((o) => ticks.has(o.id));
   const cancellable = picked.filter((o) => o.status === 'Pending');
+  const closable = picked.filter((o) => o.status === 'Partially Delivered');
   const placeable = picked.filter((o) => o.needs_round);
   const exportOrders = (list: Order[]) => downloadCsv('orders', [
     ['Order', 'Customer', 'Placed', 'Delivery date', 'How', 'Status', 'What', 'PO', 'Total'],
@@ -536,6 +575,25 @@ export default function Orders() {
     } catch (e) { setError(e instanceof Error ? e.message : 'Could not place them'); } finally { setBusy(false); }
   }
 
+  /** Part delivered, nothing more to come, several at once (3 Dec 2026). */
+  async function closePicked() {
+    const ok = await ask(`Close ${closable.length} part-delivered order${closable.length === 1 ? '' : 's'}: nothing more to come? `
+      + 'What was delivered stays invoiced; the rest is dropped and taken off any round.',
+    { confirmLabel: 'Close them' });
+    if (!ok) return;
+    setBusy(true); setError(null); setMsg(null);
+    const failed: string[] = [];
+    for (const o of closable) {
+      try { await api.post(`/api/orders/${o.id}/close-short`, {}); }
+      catch (e) { failed.push(`${o.order_number}: ${e instanceof Error ? e.message : 'could not close'}`); }
+    }
+    await load().catch(() => {});
+    onChanged?.();
+    setBusy(false);
+    setMsg(`${closable.length - failed.length} closed: nothing more to come.`);
+    if (failed.length) setError(failed.join(' · '));
+  }
+
   async function cancelPicked() {
     const reason = await askText(`Cancel ${cancellable.length} order${cancellable.length === 1 ? '' : 's'}? `
       + 'Each customer is told, as when one is cancelled on its own.', { label: 'Why (optional)', confirmLabel: 'Cancel them' });
@@ -552,7 +610,47 @@ export default function Orders() {
     if (failed.length) setError(failed.join(' · '));
   }
 
-  const menu = (o: Order) => {
+  /**
+   * ⋯ on every order that is not cancelled (3 Dec 2026). A part-delivered
+   * order had no ⋯ at all, so "Close it: nothing more to come" could not be
+   * reached and old part deliveries sat on the screen as if still open.
+   */
+  const menu = (o: Order) => (o.status === 'Pending' ? pendingMenu(o) : doneMenu(o));
+
+  const doneMenu = (o: Order) => (
+    <div className="deskbar-pop deskbar-pop-right row-menu" role="menu">
+      {o.invoice_id && (
+        <button role="menuitem" className="pop-item pop-button"
+                onClick={() => { setMenuFor(null); navigate(`/invoices/${o.invoice_id}`); }}>Open the invoice</button>
+      )}
+      {o.awaiting_invoice && (
+        <button role="menuitem" className="pop-item pop-button"
+                onClick={() => { setMenuFor(null); void invoiceNow(o); }}>Invoice it now</button>
+      )}
+      {o.status === 'Partially Delivered' && o.needs_round && noRoundWhy(o) !== 'No delivery zone on file' && (
+        <button role="menuitem" className="pop-item pop-button"
+                onClick={() => { void putOnRound(o); }}>Put the rest on its round</button>
+      )}
+      {o.status === 'Partially Delivered' && (
+        <button role="menuitem" className="pop-item pop-button" onClick={() => { void closeShort(o); }}>
+          Close it: nothing more to come
+        </button>
+      )}
+      {!o.is_recurring && !o.parent_recurring_id && o.delivery_mode !== 'Counter' && (
+        <button role="menuitem" className="pop-item pop-button"
+                onClick={() => openPanel(o, 'repeat')}>Make it a standing order</button>
+      )}
+      {isAdmin && (
+        <>
+          <div className="pop-rule" />
+          <button role="menuitem" className="pop-item pop-button pop-danger"
+                  onClick={() => openPanel(o, 'undo')}>Undo: delivered in error…</button>
+        </>
+      )}
+    </div>
+  );
+
+  const pendingMenu = (o: Order) => {
     const onRound = !!o.stop_id && o.sheet_status === 'Open' && o.stop_outcome === 'Pending'
       && !o.sheet_started;
     return (
@@ -739,9 +837,29 @@ export default function Orders() {
     );
   };
 
+  /** Moves, part deliveries and what is still to go, under the order. */
+  const orderNotes = (o: Order) => (
+    <>
+      {(o.events?.length ?? 0) > 0 && (
+        <ul className="order-events">
+          {o.events!.map((ev, k) => (
+            <li key={k} className={ev.kind === 'Part delivered' ? 'part' : undefined}>
+              {ev.kind === 'Rescheduled'
+                ? `Rescheduled from ${day(ev.from)} to ${day(ev.to)}${ev.reason ? ` (${ev.reason})` : ''}`
+                : `Part delivered ${day(ev.from)}; rest ${day(ev.to)}`}
+            </li>
+          ))}
+        </ul>
+      )}
+      {o.status === 'Partially Delivered' && o.remaining_summary && (
+        <div className="small" style={{ color: 'var(--warn)' }}>Still to go: {short(o.remaining_summary)}</div>
+      )}
+    </>
+  );
+
   return (
     <>
-      <div className="panel-head record-head">
+      {!embedded && <div className="panel-head record-head">
         <div>
           <h1>Orders</h1>
           <p className="subtitle" style={{ marginBottom: 0 }}>
@@ -751,12 +869,12 @@ export default function Orders() {
         <div className="record-actions">
           <button onClick={() => navigate('/orders/new')}>New order</button>
         </div>
-      </div>
+      </div>}
       {error && <div className="notice error">{error}</div>}
       {msg && <div className="notice ok">{msg}</div>}
 
       {editing && (
-        <div className="panel">
+        <div className="panel" ref={editRef} style={{ scrollMarginTop: 80 }}>
           <h2 style={{ marginTop: 0 }}>
             Edit {editing.order_number} — {editing.customer_name}
           </h2>
@@ -931,7 +1049,7 @@ export default function Orders() {
       )}
 
       {/* The overview (Everton, 15 Oct 2026): a count for each, and a click shows them. */}
-      <div className="order-tiles" role="group" aria-label="Orders at a glance">
+      {!embedded && <div className="order-tiles" role="group" aria-label="Orders at a glance">
         {tiles.map((t) => (
           <button key={t.key} type="button"
                   className={`order-tile ${t.key}${t.on ? ' on' : ''}`} aria-pressed={t.on}
@@ -944,16 +1062,17 @@ export default function Orders() {
             {t.sub && <span className="order-tile-sub">{t.sub}</span>}
           </button>
         ))}
-      </div>
+      </div>}
 
       <div className="panel" style={{ padding: 0 }}>
         <div className="list-filters">
           <div className="field">
             <label htmlFor="find">Find an order</label>
-            <input id="find" type="search" placeholder="Order number or customer"
+            <input id="find" type="search" placeholder={embedded ? 'Order number' : 'Order number or customer'}
                    value={find} onChange={(e) => { setFind(e.target.value); setLimit(50); }} />
           </div>
           <MultiStatusSelect id="ord-st" value={show} onChange={(v) => { setShow(v); setLimit(50); }} options={ORDER_SHOW} />
+          {!embedded && <>
           <div className="field">
             <label htmlFor="ord-round">Round</label>
             <select id="ord-round" value={round} onChange={(e) => { setRound(e.target.value as '' | 'on' | 'none'); setLimit(50); }}>
@@ -1000,6 +1119,7 @@ export default function Orders() {
               </div>
             </>
           )}
+          </>}
         </div>
 
         <BatchBar inset count={picked.length} noun={['order', 'orders']} busy={busy}
@@ -1009,6 +1129,8 @@ export default function Orders() {
                     { label: 'Export to Excel', run: () => exportOrders(picked) },
                     { label: 'Put on their rounds', run: () => { void placePicked(); },
                       disabledWhy: placeable.length ? null : 'Only delivery orders with no round can be placed' },
+                    { label: 'Close: nothing more to come', run: () => { void closePicked(); },
+                      disabledWhy: closable.length ? null : 'Only part-delivered orders can be closed' },
                     { label: 'Cancel orders', danger: true, run: () => { void cancelPicked(); },
                       disabledWhy: cancellable.length ? null : 'Only orders not delivered yet can be cancelled' },
                   ]} />
@@ -1017,7 +1139,7 @@ export default function Orders() {
             <tr>
               <TickAllTh all={ticks.all} some={ticks.some} onToggle={ticks.toggleAll} disabled={page.length === 0} />
               <SortTh label="Order" k="number" sort={sort} onSort={onSort} />
-              <SortTh label="Customer" k="customer" sort={sort} onSort={onSort} />
+              {!embedded && <SortTh label="Customer" k="customer" sort={sort} onSort={onSort} />}
               <SortTh label="Delivery date" k="date" sort={sort} onSort={onSort} />
               <SortTh label="How" k="how" sort={sort} onSort={onSort} />
               <SortTh label="Status" k="status" sort={sort} onSort={onSort} />
@@ -1034,28 +1156,25 @@ export default function Orders() {
                   <tr className={open?.id === o.id ? 'is-open' : undefined}>
                     <TickTd checked={ticks.has(o.id)} onToggle={() => ticks.toggle(o.id)} label={`Tick ${o.order_number}`} />
                     <td data-label="Order">
-                      <strong>{o.order_number}</strong>
+                      {o.status === 'Cancelled' ? <strong>{o.order_number}</strong> : (
+                        <button type="button" className="as-link order-open"
+                                title={o.status === 'Pending' ? 'Change the order' : o.invoice_id ? 'Open its invoice' : 'What can be done with it'}
+                                onClick={(e) => { e.stopPropagation(); openOrder(o); }}>
+                          <strong>{o.order_number}</strong>
+                        </button>
+                      )}
                       <div className="muted small">{origin(o)}</div>
                       {o.customer_po && <div className="muted small">PO {o.customer_po}</div>}
+                      {embedded && <div className="muted small">{short(o.lines_summary)}</div>}
+                      {embedded && orderNotes(o)}
                     </td>
-                    <td data-label="Customer">
-                      <Link to={`/customers/${o.customer_id}?tab=orders`}>{o.customer_name}</Link>
-                      <div className="muted small">{short(o.lines_summary)}</div>
-                      {(o.events?.length ?? 0) > 0 && (
-                        <ul className="order-events">
-                          {o.events!.map((ev, k) => (
-                            <li key={k} className={ev.kind === 'Part delivered' ? 'part' : undefined}>
-                              {ev.kind === 'Rescheduled'
-                                ? `Rescheduled from ${day(ev.from)} to ${day(ev.to)}${ev.reason ? ` (${ev.reason})` : ''}`
-                                : `Part delivered ${day(ev.from)}; rest ${day(ev.to)}`}
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                      {o.status === 'Partially Delivered' && o.remaining_summary && (
-                        <div className="small" style={{ color: 'var(--warn)' }}>Still to go: {short(o.remaining_summary)}</div>
-                      )}
-                    </td>
+                    {!embedded && (
+                      <td data-label="Customer">
+                        <Link to={`/customers/${o.customer_id}?tab=orders`}>{o.customer_name}</Link>
+                        <div className="muted small">{short(o.lines_summary)}</div>
+                        {orderNotes(o)}
+                      </td>
+                    )}
                     <td data-label="Delivery date">{o.delivery_mode === 'Counter' ? day(o.order_date) : day(o.requested_delivery_date)}</td>
                     <td data-label="How">{howLabel(o)}</td>
                     <td data-label="Status">
@@ -1097,22 +1216,28 @@ export default function Orders() {
                             {menuFor === o.id && menu(o)}
                           </span>
                         </>
-                      ) : (
-                        <span className="muted small">
-                          {o.status === 'Cancelled' ? '' : o.awaiting_invoice ? (
-                            <>
-                              {`on ${(o.customer_invoice_cycle ?? '').toLowerCase() || 'period'} invoice · `}
-                              <button type="button" className="as-link small" disabled={busy}
-                                      title="Raise its invoice today instead of waiting for the period to close"
-                                      onClick={() => invoiceNow(o)}>Invoice now</button>
-                            </>
-                          ) : 'invoiced'}
-                          {isAdmin && (o.status === 'Delivered' || o.status === 'Partially Delivered') && (
-                            <>{' · '}<button type="button" className="as-link small" disabled={busy}
-                                             title="Delivered in error: cancel it and put everything back"
-                                             onClick={() => openPanel(o, 'undo')}>Undo…</button></>
-                          )}
-                        </span>
+                      ) : o.status === 'Cancelled' ? null : (
+                        <>
+                          <span className="muted small">
+                            {o.awaiting_invoice ? (
+                              <>
+                                {`on ${(o.customer_invoice_cycle ?? '').toLowerCase() || 'period'} invoice · `}
+                                <button type="button" className="as-link small" disabled={busy}
+                                        title="Raise its invoice today instead of waiting for the period to close"
+                                        onClick={() => invoiceNow(o)}>Invoice now</button>
+                              </>
+                            ) : o.status === 'Partially Delivered' ? 'part invoiced' : 'invoiced'}
+                          </span>{' '}
+                          <span className="deskbar-menu">
+                            <button type="button" className="secondary more-button"
+                                    aria-label={`More for ${o.order_number}`}
+                                    aria-haspopup="true" aria-expanded={menuFor === o.id}
+                                    onClick={(e) => { e.stopPropagation(); setMenuFor(menuFor === o.id ? null : o.id); }}>
+                              ⋯
+                            </button>
+                            {menuFor === o.id && menu(o)}
+                          </span>
+                        </>
                       )}
                     </td>
                   </tr>

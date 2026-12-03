@@ -4091,3 +4091,32 @@ status <> 'Cancelled', but the customer page's payment form (CustomerRecord
   ("could not be found on your account"); portal order detail leaves voided
   invoices out. The office still sees them (Cancelled, with the reason).
   Test added to voidinvoiceowesnothing.test.ts (3). API 821 pass.
+
+## Orders: part-delivered close-out, order number opens the order, customer page shares the Orders list (3 Dec 2026)
+
+Everton: "Why are passed partially delivered orders that are invoiced and
+nothing more coming still on the orders screen? ... in the customers order
+screen why is the additional step necessary to perform tasks on the order? I
+think the link to the order should take us to the screen to 'change this
+order' and the ... appears next to each order." Agreed and built.
+
+- Cause of the stuck part deliveries: the Orders screen only drew ⋯ for
+  Pending orders, so "Close it: nothing more to come" (27 Nov) could not be
+  reached for a Partially Delivered order. Live on 3 Dec: SO-001387 Shawarma
+  Shack, SO-001108 Margaret Brown, SO-001103 Universal Shocks, SO-001087
+  Lightfire Partners (all before no_round_from 26 Nov, so not flagged by the
+  no-round alert; newer ones are, kind 'rest').
+- Orders.tsx: ⋯ on every order not cancelled. Done orders: Open the invoice,
+  Invoice it now (awaiting period invoice), Put the rest on its round, Close
+  it: nothing more to come, Make it a standing order, Undo: delivered in
+  error… (admin; moved here from the inline "Undo…" link). Batch action
+  "Close: nothing more to come" for ticked part-delivered orders.
+- Order number is a link everywhere on the list: Pending → Change the order;
+  otherwise its invoice (listOrders now returns invoice_id: latest linked
+  invoice not voided); otherwise the ⋯ menu.
+- Orders takes { customerId, onChanged }: the customer page's Orders tab is
+  now this list for that customer (no tiles, no customer column, Find +
+  Status filters only), same menu and panels. The overview tab's order
+  numbers link to ?tab=orders&order=<id>, which opens the order at once.
+- Tests: orderinvoicelink.test.ts (1). API 822 pass, web 19, build clean.
+  Checked on screen against a local copy.

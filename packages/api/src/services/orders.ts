@@ -1309,6 +1309,11 @@ export async function listOrders(
             ds.delivery_date AS sheet_date, ds.status AS sheet_status,
             -- A delivery order with no round (25 Nov 2026), and why it came off one.
             ${NEEDS_ROUND_SQL} AS needs_round, o.off_round_note,
+            -- Its invoice, for the order number to open (3 Dec 2026): the
+            -- latest one not voided.
+            (SELECT io.invoice_id FROM invoice_orders io JOIN invoices iv ON iv.id = io.invoice_id
+              WHERE io.order_id = o.id AND iv.lifecycle <> 'Cancelled'
+              ORDER BY iv.invoice_date DESC, iv.created_at DESC LIMIT 1) AS invoice_id,
             (ds.started_at IS NOT NULL) AS sheet_started,
             -- The office logged the truck load for its round: Ready (15 Oct 2026).
             (SELECT rl.loaded_at FROM round_loads rl WHERE rl.delivery_sheet_id = ds.id) AS load_logged_at,
