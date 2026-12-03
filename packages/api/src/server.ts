@@ -1721,7 +1721,22 @@ export async function buildServer(db: Db) {
         (req.params as { id: string }).id, body.decision, body.notes,
         { deliveryDate: body.deliveryDate ?? null, cancel: body.cancel === true });
       // The customer hears the outcome of a waiting order (15 Oct 2026).
-      if (r.orderId && r.orderCancelled) {
+      if (r.orderId && r.heldConfirmation) {
+        // A discount or complimentary water decided (3 Dec 2026): the order
+        // confirmation held for it goes now, with the decided figures. A
+        // cancelled order the customer never heard about stays unheard of;
+        // one they were already told about gets the cancellation email.
+        const orderId = r.orderId;
+        if (r.orderCancelled) {
+          void (async () => {
+            if (await messaging.confirmationWentOut(db, orderId)) {
+              await messaging.sendOrderCancelledEmail(db, orderId, body.notes ?? null);
+            }
+          })().catch(() => {});
+        } else {
+          void messaging.sendOrderPlacedEmail(db, orderId).catch(() => {});
+        }
+      } else if (r.orderId && r.orderCancelled) {
         void messaging.sendOrderCancelledEmail(db, r.orderId, body.notes ?? null).catch(() => {});
       } else if (r.orderId) {
         const o = await db.maybeOne<{ source: string }>(`SELECT source FROM customer_orders WHERE id = $1 AND review_reason IS NOT NULL`, [r.orderId]);

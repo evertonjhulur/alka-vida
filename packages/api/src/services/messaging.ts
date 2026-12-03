@@ -135,12 +135,14 @@ export async function sendOrderPlacedEmail(
     delivery_mode: string; requested_delivery_date: string | null; grand_total_cents: number;
     gct_cents: number; subtotal_cents: number; discount_amount_cents: number; customer_po: string | null;
     parent_recurring_id: string | null; needs_review: boolean; address: string | null; gct_exempt: boolean;
-    empties_expected: number | null;
+    empties_expected: number | null; status: string; waiting: boolean;
   }>(
     `SELECT o.order_number, o.customer_id, c.name, c.email, o.delivery_mode,
             o.requested_delivery_date::text AS requested_delivery_date, o.grand_total_cents,
             o.gct_cents, o.subtotal_cents, o.discount_amount_cents, o.customer_po,
-            o.parent_recurring_id, o.needs_review, o.gct_exempt, o.empties_expected,
+            o.parent_recurring_id, o.needs_review, o.gct_exempt, o.empties_expected, o.status,
+            (o.discount_status = 'Pending'
+             OR EXISTS (SELECT 1 FROM order_line_items x WHERE x.order_id = o.id AND x.comp_pending)) AS waiting,
             COALESCE(ca.label || ': ' || concat_ws(', ', ca.address_line1, ca.address_line2, ca.city, ca.parish),
                      c.delivery_address) AS address
      FROM customer_orders o JOIN customers c ON c.id = o.customer_id
@@ -149,6 +151,14 @@ export async function sendOrderPlacedEmail(
   );
   if (!o) return { sent: false, reason: 'no such order' };
   if (o.delivery_mode === 'Counter' || (!manual && o.parent_recurring_id)) return { sent: false, reason: 'not for this kind of order' };
+  // Held while a discount or complimentary water waits for an administrator
+  // (Everton, 3 Dec 2026: SO-001480 told the customer J$0.00 before the
+  // discount was turned down). It goes once that is decided - see
+  // releaseHeldConfirmation - or not at all if the order is cancelled.
+  if (o.waiting) return { sent: false, reason: 'waiting for an administrator to decide its discount' };
+  if (!manual && ['Cancelled', 'Delivered', 'Partially Delivered'].includes(o.status)) {
+    return { sent: false, reason: `the order is already ${o.status.toLowerCase()}` };
+  }
   const screen = opts.screen ?? null;
   const to = screen ? screen.to.join(', ') : (opts.to ?? '').trim() || o.email?.trim() || '';
   if (!to) return { sent: false, reason: 'no email for this customer' };
@@ -203,6 +213,13 @@ export async function sendOrderPlacedEmail(
   return { ...r, sentTo: to };
 }
 
+/** Whether the customer has had this order's "Thank you for your order" email. */
+export async function confirmationWentOut(db: Queryable, orderId: string): Promise<boolean> {
+  return !!(await db.maybeOne(
+    `SELECT 1 FROM auto_emails ae JOIN customer_orders o ON o.order_number = ae.period_key
+     WHERE o.id = $1 AND ae.kind = 'OrderPlaced' AND ae.ok`, [orderId]));
+}
+
 /**
  * The office emails an order's confirmation by hand (Everton, 27 Oct 2026:
  * "I cannot manually email a customer the confirmation of their order").
@@ -221,6 +238,11 @@ export async function emailOrderConfirmation(
   if (o.delivery_mode === 'Counter') throw new RuleViolation('a counter sale has its receipt and invoice instead');
   if (o.status === 'Cancelled') throw new RuleViolation(`${o.order_number} is cancelled`);
   if (o.status === 'Delivered') throw new RuleViolation(`${o.order_number} is already delivered; email the invoice instead`);
+  if (await db.maybeOne(
+    `SELECT 1 FROM customer_orders o WHERE o.id = $1 AND (o.discount_status = 'Pending'
+       OR EXISTS (SELECT 1 FROM order_line_items x WHERE x.order_id = o.id AND x.comp_pending))`, [orderId])) {
+    throw new RuleViolation(`${o.order_number} is waiting for an administrator to decide its discount or complimentary water. The confirmation goes to the customer once that is decided.`);
+  }
   const screen = input.compose ? await outgoing(db, actor.id, input.compose, 0) : null;
   const typed = String(input.to ?? '').trim();
   if (!screen) {

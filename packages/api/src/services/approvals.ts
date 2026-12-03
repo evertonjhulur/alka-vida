@@ -42,6 +42,8 @@ export interface PendingApproval {
   reason: string | null;
   requestedByName: string | null;
   requestedDate: string;
+  /** For a request on an order (3 Dec 2026): where the order stands. */
+  order?: { status: string; standing: boolean; confirmationSent: boolean } | null;
 }
 
 /** Request a discount on an already-issued invoice. Saved, but not yet live. */
@@ -226,10 +228,14 @@ async function decideOrderDiscount(
 export async function listPendingApprovals(db: Db): Promise<PendingApproval[]> {
   const rows = await db.query<Record<string, unknown>>(
     `SELECT ar.*, business_date(ar.requested_date)::text AS requested_on,
-            c.name AS customer_name, u.name AS requested_by_name
+            c.name AS customer_name, u.name AS requested_by_name,
+            co.status AS order_status, co.is_recurring AS order_standing,
+            EXISTS (SELECT 1 FROM auto_emails ae WHERE ae.kind = 'OrderPlaced'
+                      AND ae.period_key = co.order_number AND ae.ok) AS order_confirmed
      FROM approval_requests ar
      LEFT JOIN customers c ON c.id = ar.customer_id
      LEFT JOIN users u ON u.id = ar.requested_by_id
+     LEFT JOIN customer_orders co ON ar.entity_type = 'CustomerOrder' AND co.id = ar.entity_id
      WHERE ar.status = 'Pending'
      ORDER BY ar.requested_date`,
   );
@@ -248,6 +254,9 @@ export async function listPendingApprovals(db: Db): Promise<PendingApproval[]> {
     reason: (r.reason as string) ?? null,
     requestedByName: (r.requested_by_name as string) ?? null,
     requestedDate: String(r.requested_on),
+    order: r.order_status ? {
+      status: String(r.order_status), standing: !!r.order_standing, confirmationSent: !!r.order_confirmed,
+    } : null,
   }));
 }
 
@@ -269,7 +278,7 @@ export async function reviewApproval(
    * admin chooses, or cancel it outright.
    */
   opts: { deliveryDate?: string | null; cancel?: boolean } = {},
-): Promise<{ status: string; orderCancelled?: boolean; orderId?: string }> {
+): Promise<{ status: string; orderCancelled?: boolean; orderId?: string; heldConfirmation?: boolean }> {
   requireRole(actor, 'admin');
 
   return db.tx(async (t) => {
@@ -287,6 +296,10 @@ export async function reviewApproval(
     }
 
     let orderCancelled = false;
+    // Requests that hold the customer's order confirmation until decided
+    // (3 Dec 2026): a discount on an order, or complimentary water held
+    // before it went out.
+    let heldConfirmation = req.request_type === 'Discount' && req.entity_type === 'CustomerOrder';
     if (req.request_type === 'Complimentary') {
       // One-off complimentary water from office staff (24 Nov 2026): held
       // before it went out, or reviewed after the fact at the counter.
@@ -294,9 +307,27 @@ export async function reviewApproval(
       const r = await decideComplimentary(t, actor, req.entity_id, decision,
         { cancel: opts.cancel === true && decision === 'Rejected', afterTheFact: after });
       orderCancelled = r.cancelled;
+      heldConfirmation = !after;
     } else if (req.request_type === 'Discount' && req.entity_type === 'CustomerOrder') {
-      // A discount put on an order by office staff (19 Nov 2026).
+      // A discount put on an order by office staff (19 Nov 2026). Turning it
+      // down now means one of two things (3 Dec 2026): charge the order at
+      // the normal price, or cancel the order outright.
       await decideOrderDiscount(t, req.entity_id, decision);
+      if (decision === 'Rejected' && opts.cancel) {
+        const o = await t.one<{ is_recurring: boolean; order_number: string }>(
+          `SELECT is_recurring, order_number FROM customer_orders WHERE id = $1`, [req.entity_id]);
+        if (o.is_recurring) {
+          throw new RuleViolation(`${o.order_number} is a standing order; charge it at the normal price here, then stop the standing order from the order itself if it should not go on.`);
+        }
+        await cancelWaitingOrder(t, actor, req.entity_id, reviewNotes?.trim() || 'discount not approved; order cancelled');
+        await t.query(`UPDATE order_line_items SET comp_pending = false WHERE order_id = $1`, [req.entity_id]);
+        // Anything else still waiting on the order goes with it.
+        await t.query(
+          `UPDATE approval_requests SET status = 'Rejected', reviewed_by_id = $3, reviewed_date = now(),
+                  review_notes = 'order cancelled'
+           WHERE entity_id = $1 AND id <> $2 AND status = 'Pending'`, [req.entity_id, requestId, actor.id]);
+        orderCancelled = true;
+      }
     } else if (req.request_type === 'SameDayOrder' || req.request_type === 'SpecialDayOrder') {
       if (opts.cancel) {
         await cancelWaitingOrder(t, actor, req.entity_id, reviewNotes ?? null);
@@ -370,7 +401,7 @@ export async function reviewApproval(
       ...(orderCancelled ? { orderCancelled: true } : {}),
     });
 
-    return { status: decision, orderCancelled, orderId: req.entity_id };
+    return { status: decision, orderCancelled, orderId: req.entity_id, heldConfirmation };
   });
 }
 

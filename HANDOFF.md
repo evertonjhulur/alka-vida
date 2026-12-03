@@ -4035,3 +4035,34 @@ build it as proposed.
 - Tests: productionset.test.ts (6). API 807 pass, web 19 pass, web build
   clean. Walked in Chromium on a local copy (3 sizes incl. 5 gallon on
   B-0212, filter by batch).
+
+## Order confirmation held while a discount waits (3 Dec 2026)
+
+Prompted by SO-001480 (Collin Smith, 1 Dec, Denise Saunders): office staff put
+a 100% discount on an order instead of using Complimentary. The customer was
+emailed a J$0.00 confirmation at once; Everton turned the discount down a
+minute later and the order silently went back to J$500. His rulings (3 Dec):
+hold the confirmation until the discount is decided; turning a discount down
+offers "charge the normal price" or "cancel the order". (Steering 100%
+discounts to Complimentary: he will circle back.)
+
+- messaging.sendOrderPlacedEmail: not sent (automatic or by hand) while the
+  order's discount_status is Pending or any line is comp_pending; automatic
+  sends also skip Cancelled / Delivered / Partially Delivered orders.
+  emailOrderConfirmation refuses with a plain message while waiting.
+  New messaging.confirmationWentOut(db, orderId).
+- approvals.reviewApproval: Discount on a CustomerOrder, Rejected with
+  cancel:true → discount taken off, order cancelled (cancelWaitingOrder: must
+  be Pending; standing orders refused with a message), comp_pending cleared,
+  any other pending request on the order closed "order cancelled". Returns
+  heldConfirmation (order discounts, and complimentary held before it went).
+- POST /api/approvals/:id/review: for heldConfirmation requests, not
+  cancelled → sendOrderPlacedEmail now (with the decided figures); cancelled →
+  the cancellation email only if a confirmation had already gone out.
+- listPendingApprovals: order { status, standing, confirmationSent } on
+  requests about an order.
+- Decisions.tsx: order discount rows get Approve / Charge normal price /
+  Cancel order (Cancel only for a Pending, non-standing order); the text says
+  when the customer has not had the confirmation yet.
+- Tests: heldconfirmation.test.ts (6, through the routes). API 812 pass,
+  web 19 pass, web build clean.

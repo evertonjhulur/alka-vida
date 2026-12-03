@@ -22,6 +22,7 @@ interface Approval {
   discountPercent: number | null; reason: string | null;
   payload: Record<string, number | string> | null;
   requestedByName: string | null; requestedDate: string;
+  order?: { status: string; standing: boolean; confirmationSent: boolean } | null;
 }
 interface Application {
   id: string; account_type: 'Corporate' | 'Individual';
@@ -316,8 +317,11 @@ export default function Decisions({ session }: { session: Session }) {
         </div>
         {r.requestType === 'Discount' && r.entityType === 'CustomerOrder' && (
           <div className="small">A discount put on the order by office staff. Its invoice is for the full amount
-            until it is approved; approving it applies it there (and to a standing order's runs). Not approving
-            it takes it off the order.</div>
+            until it is approved; approving it applies it there (and to a standing order's runs). Or charge it
+            at the normal price, or cancel the order.
+            {r.order && !r.order.confirmationSent && !['Delivered', 'Partially Delivered', 'Cancelled'].includes(r.order.status)
+              ? ' The customer has not been sent the order confirmation yet: it goes once you decide, and not at all if you cancel.'
+              : ''}</div>
         )}
         {r.requestType === 'Complimentary' && (afterTheFact(r) ? (
           <div className="small">Complimentary water that has already gone (counter sale or recorded later). Approve it, or
@@ -396,6 +400,27 @@ export default function Decisions({ session }: { session: Session }) {
             {!afterTheFact(r) && (
               <button className="danger-soft" disabled={busy} onClick={() => act(async () => {
                 await api.post(`/api/approvals/${r.id}/review`, { decision: 'Rejected', cancel: true });
+                return `${r.entityLabel} cancelled.`;
+              }, 'Could not record the decision')}>Cancel order</button>
+            )}
+          </>
+        ) : isAdmin && r.requestType === 'Discount' && r.entityType === 'CustomerOrder' ? (
+          <>
+            <button className="approve-soft" disabled={busy} onClick={() => review(r, 'Approved')}>Approve</button>
+            <button className="secondary" disabled={busy} onClick={() => act(async () => {
+              await api.post(`/api/approvals/${r.id}/review`, { decision: 'Rejected' });
+              return `${r.entityLabel} is charged at the normal price${r.order && !r.order.confirmationSent ? '; the customer is sent the confirmation' : ''}.`;
+            }, 'Could not record the decision')}>Charge normal price</button>
+            {r.order && r.order.status === 'Pending' && !r.order.standing && (
+              <button className="danger-soft" disabled={busy} onClick={() => act(async () => {
+                const why = await askText(
+                  `Cancel ${r.entityLabel ?? 'this order'}${r.customerName ? ` for ${r.customerName}` : ''}?`
+                  + (r.order?.confirmationSent
+                    ? '\n\nThe customer already had the order confirmation, so they are emailed that it is cancelled.'
+                    : '\n\nThe customer was never sent a confirmation, so nothing is sent to them.'),
+                  { label: r.order?.confirmationSent ? 'Reason, for the customer (optional)' : 'Reason (optional)', confirmLabel: 'Cancel the order' });
+                if (why === null) return '';
+                await api.post(`/api/approvals/${r.id}/review`, { decision: 'Rejected', cancel: true, notes: why.trim() || undefined });
                 return `${r.entityLabel} cancelled.`;
               }, 'Could not record the decision')}>Cancel order</button>
             )}
