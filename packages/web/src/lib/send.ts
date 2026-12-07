@@ -17,6 +17,8 @@ export interface SendRef {
   to?: string | null;
   filter?: string | null;
   status?: string | null;
+  /** A statement for one location only (7 Dec 2026). */
+  place?: string | null;
 }
 
 export function refQuery(ref: SendRef): string {
@@ -27,6 +29,7 @@ export function refQuery(ref: SendRef): string {
   if (ref.to) q.set('to', ref.to);
   if (ref.filter && ref.filter !== 'All') q.set('filter', ref.filter);
   if (ref.status) q.set('status', ref.status);
+  if (ref.place) q.set('place', ref.place);
   return q.toString();
 }
 

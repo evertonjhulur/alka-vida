@@ -19,6 +19,7 @@ import { mergeCustomers } from '../src/services/customers.ts';
 import { setGoogleKeysForTests } from '../src/lib/google.ts';
 import { login, loadSigningKey } from '../src/lib/auth.ts';
 import { setMailSinkForTests, type MailMessage } from '../src/services/documents.ts';
+import { UNUSABLE_PASSWORD } from '../src/services/invitations.ts';
 
 let f: Fixture;
 const CLIENT = 'test-client.apps.googleusercontent.com';
@@ -153,7 +154,7 @@ describe('merging a duplicate carries its login', () => {
       `INSERT INTO customers (name, phone, email, price_tier_id, payment_terms)
        VALUES ('Yanik Redway','876-422-2430','Yanikredway@yahoo.com',$1,'Due on receipt') RETURNING id`, [f.tierId])).id;
     const oldLogin = (await f.db.one<{ id: string }>(
-      `INSERT INTO users (email, name, password_hash, role) VALUES ('yanikredway@yahoo.com','Yanik Redway','!','customer') RETURNING id`)).id;
+      `INSERT INTO users (email, name, password_hash, role) VALUES ('yanikredway@yahoo.com','Yanik Redway',$1,'customer') RETURNING id`, [UNUSABLE_PASSWORD])).id;
     await f.db.query(`UPDATE customers SET user_id = $2 WHERE id = $1`, [oldId, oldLogin]);
     // Made before this change: a second account with its own Google login.
     const newLogin = (await f.db.one<{ id: string }>(
@@ -180,5 +181,65 @@ describe('merging a duplicate carries its login', () => {
     const b = (await f.db.one<{ id: string }>(`INSERT INTO customers (name, phone, email, price_tier_id) VALUES ('A two','876-100-0002','a2@example.com',$1) RETURNING id`, [f.tierId])).id;
     const r = await mergeCustomers(f.db, f.admin, { survivorId: a, mergedId: b });
     assert.equal(r.moved.login, undefined);
+  });
+});
+
+describe('a colleague at a company already on file (4 Dec 2026)', () => {
+  test('business names that are the same company', async () => {
+    const { sameBusiness } = await import('../src/services/signup.ts');
+    assert.equal(sameBusiness('AtPoint', 'Atpoint'), true);
+    assert.equal(sameBusiness('Rubis', 'Rubis Energy Jamaica Ltd'), true);
+    assert.equal(sameBusiness('Complete Sourcing LTD.', 'Complete Sourcing'), true);
+    assert.equal(sameBusiness('JMMB', 'JMMB Bank'), false, 'too short to match on the start');
+    assert.equal(sameBusiness('Paper Boy', 'Broken Plate'), false);
+  });
+
+  test('a business sign-up named like a company on file is flagged, not linked', async () => {
+    await f.db.query(`INSERT INTO customers (name, phone, email, price_tier_id, account_type) VALUES ('Atpoint','876-275-2235','chad.mullings@atpointbpo.com',$1,'Corporate')`, [f.tierId]);
+    const n = sent.length;
+    const r = await signUp(f.db, {
+      ...details, accountType: 'Corporate', businessName: 'AtPoint', firstName: 'Cindy', lastName: 'Maresh',
+      phone: '979-559-2908', method: 'email', email: 'cmaresh@mirandrs.com', password: 'water1234',
+    });
+    assert.ok(!('linkSent' in r));
+    assert.equal(sent.length, n, 'nothing emailed: a name is not enough to link');
+    const c = await f.db.one<{ possible_duplicates: string[] }>(`SELECT possible_duplicates FROM customers WHERE id = $1`, [(r as { customerId: string }).customerId]);
+    const atpoint = (await f.db.one<{ id: string }>(`SELECT id FROM customers WHERE name = 'Atpoint'`)).id;
+    assert.deepEqual(c.possible_duplicates, [atpoint]);
+  });
+
+  test('added as a colleague: the main contact stays; she signs in to the company account', async () => {
+    const atpoint = (await f.db.one<{ id: string }>(`SELECT id FROM customers WHERE name = 'Atpoint'`)).id;
+    const chad = (await f.db.one<{ id: string }>(
+      `INSERT INTO users (email, name, password_hash, role, last_login_at) VALUES ('chad.mullings@atpointbpo.com','Chad','x','customer', now()) RETURNING id`)).id;
+    await f.db.query(`UPDATE customers SET user_id = $2 WHERE id = $1`, [atpoint, chad]);
+    const signup = (await f.db.one<{ id: string; user_id: string }>(`SELECT id, user_id FROM customers WHERE name = 'AtPoint'`));
+    const r = await mergeCustomers(f.db, f.admin, { survivorId: atpoint, mergedId: signup.id, newLogin: 'colleague', colleagueLevel: 'Orders' });
+    assert.equal(r.moved.login_colleague, 1);
+    const main = await f.db.one<{ user_id: string; cc_emails: string | null }>(`SELECT user_id, cc_emails FROM customers WHERE id = $1`, [atpoint]);
+    assert.equal(main.user_id, chad, 'Chad stays the main contact');
+    assert.equal(main.cc_emails, null, 'a colleague is not copied on invoices');
+    const acc = await f.db.query<{ user_id: string; level: string; is_main: boolean }>(
+      `SELECT user_id, level, is_main FROM account_access WHERE customer_id = $1 AND removed_at IS NULL ORDER BY is_main DESC`, [atpoint]);
+    assert.deepEqual(acc.map((a) => [a.user_id, a.level, a.is_main]), [[chad, 'Full', true], [signup.user_id, 'Orders', false]]);
+    const ok = await login(f.db, 'cmaresh@mirandrs.com', 'water1234');
+    assert.equal(ok!.session.customerId, atpoint);
+  });
+
+  test('auto: a used main login is kept, the newcomer joins as a colleague', async () => {
+    const owner = (await f.db.one<{ id: string }>(
+      `INSERT INTO users (email, name, password_hash, role, last_login_at) VALUES ('owner@shop.jm','Owner','x','customer', now()) RETURNING id`)).id;
+    const shop = (await f.db.one<{ id: string }>(
+      `INSERT INTO customers (name, phone, email, price_tier_id, user_id) VALUES ('Corner Shop','876-111-2222','owner@shop.jm',$1,$2) RETURNING id`, [f.tierId, owner])).id;
+    const other = (await f.db.one<{ id: string }>(
+      `INSERT INTO users (email, name, password_hash, role) VALUES ('clerk@shop.jm','Clerk','!','customer') RETURNING id`)).id;
+    const dup = (await f.db.one<{ id: string }>(
+      `INSERT INTO customers (name, phone, email, price_tier_id, user_id) VALUES ('Corner Shop 2','876-111-3333','clerk@shop.jm',$1,$2) RETURNING id`, [f.tierId, other])).id;
+    const r = await mergeCustomers(f.db, f.admin, { survivorId: shop, mergedId: dup });
+    assert.equal(r.moved.login_colleague, 1);
+    const main = await f.db.one<{ user_id: string }>(`SELECT user_id FROM customers WHERE id = $1`, [shop]);
+    assert.equal(main.user_id, owner);
+    const lvl = await f.db.one<{ level: string }>(`SELECT level FROM account_access WHERE customer_id = $1 AND user_id = $2 AND removed_at IS NULL`, [shop, other]);
+    assert.equal(lvl.level, 'Full');
   });
 });

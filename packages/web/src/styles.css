@@ -806,6 +806,9 @@ button.as-link:disabled { color: inherit; cursor: default; text-decoration: none
 .orders-table th:last-child, .orders-table td:last-child { padding-right: 16px; }
 .orders-table tr.is-open td { background: #f7fafd; border-bottom-color: transparent; }
 .order-actions { white-space: nowrap; }
+/* Deliver to (7 Dec 2026): an extra address stands out from the main one. */
+.orders-table td.deliver-to { max-width: 220px; }
+.orders-table .deliver-extra { font-weight: 600; }
 .orders-table .chip, .orders-table td[data-label="For"] { white-space: nowrap; }
 .order-actions > * + * { margin-left: 6px; }
 .more-button { padding: 6px 10px; line-height: 1; font-weight: 700; }
@@ -837,6 +840,10 @@ button.pop-item.pop-button.pop-danger:hover { background: var(--bad-bg); }
   .orders-table td[data-label="Customer"] { grid-column: 1 / -1; }
   .orders-table td[data-label="For"]::before { content: 'For '; color: var(--muted); }
   .orders-table td[data-label="How"] { color: var(--muted); font-size: 13px; }
+  .orders-table td.deliver-to { grid-column: 1 / -1; max-width: none; font-size: 13px; }
+  .orders-table td.deliver-to::before { content: 'To '; color: var(--muted); }
+  .orders-table td.deliver-to .muted.small { display: inline; margin-left: 4px; }
+  .orders-table td.deliver-none { display: none; }
   .orders-table td[data-label="Total"] { font-weight: 600; }
   .orders-table td.order-actions { grid-column: 1 / -1; justify-self: end; margin-top: 6px; }
   .orders-table tr.order-panel-row { display: block; padding: 0 16px 12px; }
@@ -930,6 +937,7 @@ button.wide { width: 100%; padding: 11px; font-size: 15px; font-weight: 600; }
 .paper-id { text-align: right; font-size: 13px; color: var(--muted); line-height: 1.5; }
 .paper-kind { font-size: 18px; font-weight: 700; color: var(--ink); margin-bottom: 2px; }
 .paper-parties { display: grid; grid-template-columns: 1fr auto; gap: 16px; font-size: 14px; line-height: 1.5; margin-bottom: 20px; }
+.paper-parties.with-ship { grid-template-columns: 1fr 1fr auto; }
 .paper-label { font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin-bottom: 2px; }
 .paper-lines th { background: #f6f8fa; }
 .paper-totals { max-width: 300px; margin: 14px 0 0 auto; }
@@ -958,7 +966,7 @@ button.link-button:hover { filter: none; }
   .paper { padding: 18px 16px; }
   .paper-head { flex-direction: column; }
   .paper-id { text-align: left; }
-  .paper-parties { grid-template-columns: 1fr; }
+  .paper-parties, .paper-parties.with-ship { grid-template-columns: 1fr; }
   .action-panel .panel-close { position: static; margin-top: 6px; }
 }
 
@@ -1384,6 +1392,13 @@ button.pop-item.pop-button.pop-danger { color: var(--bad); }
 .st-more { margin-top: 10px; font-size: 14px; }
 .st-more summary { cursor: pointer; color: var(--brand); }
 .st-preview { margin: 12px 0 0; padding: 8px 12px; background: var(--bg); border-radius: 6px; font-size: 14px; }
+/* Statements by location (7 Dec 2026). */
+.st-places { display: block; margin-top: 4px; font-size: 13px; color: var(--muted); }
+.st-places span + span::before { content: ' · '; }
+.st-section-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin: 18px 0 6px; }
+.st-section-head h3 { margin: 0; font-size: 15px; }
+.st-loc-summary { margin: 0 0 12px; }
+.st-loc-summary td.num, .st-loc-summary th.num { text-align: right; }
 .statement-dialog .field { margin-top: 8px; }
 
 /* Details tab of a customer: its four parts (11 Oct 2026). */

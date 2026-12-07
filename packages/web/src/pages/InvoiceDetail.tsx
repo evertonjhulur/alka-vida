@@ -26,6 +26,14 @@ interface Line {
   complimentary?: boolean; comp_kind?: string | null; comp_reason?: string | null;
   value_per_case_cents?: number | null; value_per_bottle_cents?: number | null;
 }
+interface ShipPlace { label: string | null; address: string | null; main: boolean; orderIds: string[] }
+/** "Alti, 1 Belmont Road": the same words as the PDF (services/deliverto.ts). */
+const placeLine = (p: ShipPlace) => {
+  const l = p.label?.trim() || ''; const a = p.address?.trim() || '';
+  return l && a ? `${l}, ${a}` : l || a || (p.main ? 'Main address' : 'Address not on file');
+};
+const placeTag = (p: ShipPlace) => p.label?.trim() || p.address?.trim() || (p.main ? 'Main address' : 'Other address');
+
 interface Priced {
   product_id: string; name: string; bottles_per_case: number;
   is_charge?: boolean; charge_unit?: string | null;
@@ -83,6 +91,8 @@ interface Invoice {
   customer?: CustomerRef; orders?: OrderRef[];
   delivery?: Delivery | null; creditNotes?: CreditNote[]; history?: HistoryRow[];
   onAccountCents?: number;
+  /** Where its deliveries went (7 Dec 2026): the order's own address. */
+  shipTo?: ShipPlace[];
   /** Credit notes applied to this invoice, the customer's unused credit, and
    *  (on a credit note) the invoices it was applied to. 4 Nov 2026. */
   creditApplied?: Array<{ id: string; credit_note_id: string; invoice_number: string; amount_cents: string; created_at: string }>;
@@ -360,6 +370,10 @@ export default function InvoiceDetail({ session }: { session: Session }) {
     : mode === 'Pickup' ? <>collected {day(i.invoice_date)}</>
       : mode === 'Counter' ? <>counter sale {day(i.invoice_date)}</>
         : <>raised {day(i.invoice_date)}</>;
+  // Where the deliveries went (7 Dec 2026). Several places: each line says which.
+  const places = i.shipTo ?? [];
+  const placeOfOrder = new Map<string, string>();
+  if (places.length > 1) for (const p of places) for (const id of p.orderIds) placeOfOrder.set(id, placeTag(p));
   const addr = [
     i.customer?.address_line1 ?? i.customer?.delivery_address, i.customer?.address_line2,
     [i.customer?.city, i.customer?.parish].filter(Boolean).join(', ') || null,
@@ -770,13 +784,24 @@ export default function InvoiceDetail({ session }: { session: Session }) {
               1506 Investments Limited<br />{day(i.invoice_date)} {date(i.invoice_date).slice(0, 4)}
             </div>
           </div>
-          <div className="paper-parties">
+          <div className={places.length > 0 ? 'paper-parties with-ship' : 'paper-parties'}>
             <div>
               <div className="paper-label">Billed to</div>
               <strong>{i.customer?.name ?? '—'}</strong>
               {addr.map((a) => <div key={a}>{a}</div>)}
               {i.customer?.email && <div>{i.customer.email}</div>}
             </div>
+            {places.length > 0 && (
+              <div>
+                <div className="paper-label">Delivered to</div>
+                {places.length === 1 ? (
+                  <>
+                    {places[0].label && <strong>{places[0].label}</strong>}
+                    <div>{places[0].address ?? (places[0].main ? 'Main address' : 'Address not on file')}</div>
+                  </>
+                ) : places.map((p) => <div key={placeLine(p)}>{placeLine(p)}</div>)}
+              </div>
+            )}
             <div>
               <div className="paper-label">Terms</div>
               {i.cycle ? `${i.cycle} invoice, ${i.customer?.payment_terms && /\d/.test(i.customer.payment_terms) ? i.customer.payment_terms : 'due on receipt'}`
@@ -802,7 +827,10 @@ export default function InvoiceDetail({ session }: { session: Session }) {
                       <><td className="small">{l.delivered_on ? day(l.delivered_on) : ''}</td>
                         <td className="small">{l.reference ?? ''}</td></>
                     )}
-                    <td>{l.product_name}</td>
+                    <td>{l.product_name}
+                      {l.order_id && placeOfOrder.get(l.order_id) && (
+                        <div className="muted small">To: {placeOfOrder.get(l.order_id)}</div>
+                      )}</td>
                     <td>{qtyText(l)}</td>
                     <td className="num">{l.complimentary
                       ? <span title={l.comp_reason ?? undefined}><span className="chip ok">Complimentary</span>

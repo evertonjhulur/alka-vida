@@ -40,7 +40,7 @@ interface Signup {
   id: string; name: string; account_type: string; contact_person: string | null; email: string | null;
   phone: string | null; delivery_address: string | null; delivery_zone: string | null; delivery_days: string[];
   tier_name: string | null; signup_method: string; signed_up_at: string; email_confirmed: boolean;
-  lat: number | null; lng: number | null; duplicates: Array<{ id: string; name: string; phone: string | null; account_type?: string }> | null;
+  lat: number | null; lng: number | null; duplicates: Array<{ id: string; name: string; phone: string | null; account_type?: string; same_phone?: boolean }> | null;
 }
 interface Tier { id: string; name: string }
 interface Zone { id: string; name: string; covers: string | null; retired_at: string | null }
@@ -232,6 +232,17 @@ export default function Decisions({ session }: { session: Session }) {
     return `${c.name}'s sign-up is now part of ${d.name}'s account. They sign in as they just did and see their history there.`;
   }, 'Could not link them');
 
+  // A colleague at a company already on file (4 Dec 2026: Cindy Maresh signed
+  // up as "AtPoint"): their sign-up folds into the company's account and they
+  // are added as a person on it; the main contact stays.
+  const [colleagueLevel, setColleagueLevel] = useState<Record<string, 'Orders' | 'Full'>>({});
+  const addAsColleague = (c: Signup, d: { id: string; name: string }) => act(async () => {
+    const level = colleagueLevel[c.id] ?? 'Orders';
+    await api.post('/api/customers/merge', { survivorId: d.id, mergedId: c.id, keepAddress: true, newLogin: 'colleague', colleagueLevel: level });
+    const who = c.contact_person || c.name;
+    return `${who} is now a person on ${d.name}'s account (${level === 'Full' ? 'full access' : 'ordering only'}). They sign in as they just did and land in ${d.name}.`;
+  }, 'Could not add them');
+
   const lookedAt = (c: Signup) => act(async () => {
     await api.post(`/api/signups/${c.id}/reviewed`);
     return `${c.name} marked as looked at.`;
@@ -268,18 +279,38 @@ export default function Decisions({ session }: { session: Session }) {
         {c.lat != null && (
           <div className="small">Pin dropped: <a href={`https://www.google.com/maps?q=${c.lat},${c.lng}`} target="_blank" rel="noopener">see it on the map</a></div>
         )}
-        {(c.duplicates?.length ?? 0) > 0 && (
+        {(c.duplicates ?? []).some((d) => d.same_phone !== false) && (
           <div className="small" style={{ color: 'var(--warn)' }}>
-            Same phone as {c.duplicates!.map((d, i) => <span key={d.id}>{i ? ', ' : ''}<Link to={`/customers/${d.id}`}>{d.name}</Link>
+            Same phone as {c.duplicates!.filter((d) => d.same_phone !== false).map((d, i) => <span key={d.id}>{i ? ', ' : ''}<Link to={`/customers/${d.id}`}>{d.name}</Link>
               {d.account_type && d.account_type !== c.account_type ? (d.account_type === 'Corporate' ? ' (a business)' : ' (a home)') : ''}</span>)}.
-            {c.duplicates!.every((d) => d.account_type && d.account_type !== c.account_type)
+            {c.duplicates!.filter((d) => d.same_phone !== false).every((d) => d.account_type && d.account_type !== c.account_type)
               ? ` Probably ${c.account_type === 'Individual' ? "that business's contact person opening their own account" : 'someone from that home opening a business account'}: usually fine as it is.`
               : isAdmin ? ' If it is the same customer, link them: this sign-up and its login go onto that account.' : ' If it is the same customer, ask an administrator to link them.'}
             {isAdmin && (
               <span className="row" style={{ gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
-                {c.duplicates!.map((d) => (
+                {c.duplicates!.filter((d) => d.same_phone !== false).map((d) => (
                   <button key={d.id} type="button" className="approve-soft" disabled={busy} onClick={() => linkTo(c, d)}>
                     Same customer: link to {d.name}</button>
+                ))}
+              </span>
+            )}
+          </div>
+        )}
+        {(c.duplicates ?? []).some((d) => d.same_phone === false) && (
+          <div className="small" style={{ color: 'var(--warn)', marginTop: 4 }}>
+            A company called {c.duplicates!.filter((d) => d.same_phone === false).map((d, i) => <span key={d.id}>{i ? ', ' : ''}<Link to={`/customers/${d.id}`}>{d.name}</Link></span>)} is already a customer.
+            {' '}{c.contact_person || 'This person'} is probably a colleague there.
+            {isAdmin ? ' Add them to that account: the main contact stays, and this empty sign-up is folded in.' : ' Ask an administrator to add them to that account.'}
+            {isAdmin && (
+              <span className="row" style={{ gap: 6, marginTop: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                <select aria-label={`Access for ${c.contact_person || c.name}`} value={colleagueLevel[c.id] ?? 'Orders'}
+                        onChange={(e) => setColleagueLevel({ ...colleagueLevel, [c.id]: e.target.value as 'Orders' | 'Full' })}>
+                  <option value="Orders">Orders only</option>
+                  <option value="Full">Full: orders, invoices, statements and payments</option>
+                </select>
+                {c.duplicates!.filter((d) => d.same_phone === false).map((d) => (
+                  <button key={d.id} type="button" className="approve-soft" disabled={busy} onClick={() => addAsColleague(c, d)}>
+                    Same company: add {c.contact_person || 'them'} to {d.name}</button>
                 ))}
               </span>
             )}

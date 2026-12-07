@@ -217,6 +217,17 @@ export async function signUp(db: Db, input: SignupInput & { notExisting?: boolea
   // it is made (and flagged), not sent to the company's email.
   const sameKind = phoneMatches.filter((r) => r.account_type === a.accountType).map((r) => r.id);
 
+  // A business with the same name as one on file (4 Dec 2026: Cindy Maresh
+  // signed up as "AtPoint" while "Atpoint" is a customer, with Chad Mullings
+  // as contact): most likely a colleague. Flagged for the office, who can add
+  // them to the existing account; never linked automatically.
+  const sameName = a.accountType === 'Corporate'
+    ? (await db.query<{ id: string; name: string }>(
+      `SELECT id, name FROM customers WHERE active AND NOT is_walk_in AND account_type = 'Corporate'`))
+      .filter((r) => sameBusiness(r.name, a.name)).map((r) => r.id)
+    : [];
+  const flagged = [...new Set([...samePhone, ...sameName])];
+
   const passwordHash = method === 'Email' ? await hashPassword(String(input.password)) : UNUSABLE_PASSWORD;
 
   // Already a customer under another email (2 Dec 2026: Sharon Beckford,
@@ -254,9 +265,9 @@ export async function signUp(db: Db, input: SignupInput & { notExisting?: boolea
        tier?.id ?? null, zone?.name ?? null, days, days[0] ?? null, u.id,
        pin?.lat ?? null, pin?.lng ?? null, pin?.accuracyM ?? null,
        pin ? 'Customer' : null, pin ? new Date().toISOString() : null, pin ? person : null,
-       method, samePhone]);
+       method, flagged]);
     await audit(t, { id: u.id, name: person, role: 'customer' }, 'create', 'Customer', c.id, a.name,
-      { signedUp: method, accountType: a.accountType, zone: zone?.name ?? null, possibleDuplicates: samePhone.length });
+      { signedUp: method, accountType: a.accountType, zone: zone?.name ?? null, possibleDuplicates: flagged.length });
     return { userId: u.id, customerId: c.id };
   });
 
@@ -322,12 +333,15 @@ export async function listSignups(db: Db, actor: Actor) {
     phone: string | null; delivery_address: string | null; delivery_zone: string | null; delivery_days: string[];
     tier_name: string | null; signup_method: string; signed_up_at: string; email_confirmed: boolean;
     lat: number | null; lng: number | null;
-    duplicates: Array<{ id: string; name: string; phone: string | null; account_type: string }> | null;
+    duplicates: Array<{ id: string; name: string; phone: string | null; account_type: string; same_phone: boolean }> | null;
   }>(
     `SELECT c.id, c.name, c.account_type, c.contact_person, c.email, c.phone, c.delivery_address,
             c.delivery_zone, c.delivery_days, t.name AS tier_name, c.signup_method, c.signed_up_at,
             (u.email_confirmed_at IS NOT NULL) AS email_confirmed, c.lat, c.lng,
-            (SELECT json_agg(json_build_object('id', d.id, 'name', d.name, 'phone', d.phone, 'account_type', d.account_type))
+            (SELECT json_agg(json_build_object('id', d.id, 'name', d.name, 'phone', d.phone, 'account_type', d.account_type,
+                    'same_phone', length(regexp_replace(coalesce(c.phone, ''), '[^0-9]', '', 'g')) >= 7
+                      AND right(regexp_replace(coalesce(d.phone, ''), '[^0-9]', '', 'g'), 7)
+                        = right(regexp_replace(coalesce(c.phone, ''), '[^0-9]', '', 'g'), 7)))
                FROM customers d WHERE d.id = ANY(c.possible_duplicates)) AS duplicates
      FROM customers c
      LEFT JOIN price_tiers t ON t.id = c.price_tier_id
@@ -500,4 +514,21 @@ export async function acceptLinkRequest(db: Db, token: string, remember = false)
   });
   if (!done) return null;
   return { ...(await sessionFor(db, done.userId, remember)), customerName: done.customerName };
+}
+
+/**
+ * Two business names that are most likely the same company: equal once case,
+ * spaces, punctuation and endings such as "Ltd" or "Company" are set aside,
+ * or one (5 letters or more) starts the other ("Rubis" / "Rubis Energy
+ * Jamaica Ltd"). "AtPoint" and "Atpoint" match.
+ */
+export function sameBusiness(a: string, b: string): boolean {
+  const norm = (x: string) => x.toLowerCase()
+    .replace(/\b(limited|ltd|inc|incorporated|company|co|llc|plc)\b\.?/g, '')
+    .replace(/[^a-z0-9]/g, '');
+  const x = norm(a); const y = norm(b);
+  if (!x || !y) return false;
+  if (x === y) return true;
+  const [short, long] = x.length <= y.length ? [x, y] : [y, x];
+  return short.length >= 5 && long.startsWith(short);
 }

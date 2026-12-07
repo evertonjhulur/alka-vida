@@ -37,6 +37,8 @@ interface Order {
   sheet_zone: string | null; sheet_date: string | null; sheet_status: string | null;
   sheet_started: boolean | null;
   customer_po?: string | null; address_id?: string | null; needs_review?: boolean;
+  /** Where it goes (7 Dec 2026); null for collections and counter sales. */
+  deliver_label?: string | null; deliver_address?: string | null; deliver_main?: boolean | null;
   /** Moves and part deliveries (7 Oct 2026, points 8 and 9). */
   events?: Array<{ kind: string; from: string; to: string; reason: string | null }>;
   remaining_summary?: string | null;
@@ -150,6 +152,12 @@ function howLabel(o: Order): string {
   if (o.delivery_mode === 'Counter') return 'Counter sale';
   if (o.sheet_zone) return `${o.sheet_zone} round`;
   return o.customer_zone ? `Delivery · ${o.customer_zone}` : 'Delivery';
+}
+
+/** Where it goes, as one short name: "Alti", "Main address", "-" for a collection (7 Dec 2026). */
+function deliverName(o: Order): string {
+  if (o.delivery_mode !== 'Delivery') return '';
+  return o.deliver_label || (o.deliver_main ? 'Main address' : o.deliver_address || 'Address removed');
 }
 
 function origin(o: Order): string {
@@ -529,7 +537,7 @@ export default function Orders({ customerId, onChanged }: { customerId?: string;
   const { sorted, sort, onSort } = useSort(shown, {
     number: (o) => o.order_number, customer: (o) => o.customer_name,
     date: (o) => (o.delivery_mode === 'Counter' ? date(o.order_date) : forDay(o)),
-    how: (o) => howLabel(o), status: (o) => standing(o, today).label, total: (o) => Number(o.grand_total_cents),
+    how: (o) => howLabel(o), to: (o) => deliverName(o), status: (o) => standing(o, today).label, total: (o) => Number(o.grand_total_cents),
   });
   const page = sorted.slice(0, limit);
   const ticks = useTicks(page.map((o) => o.id));
@@ -538,9 +546,10 @@ export default function Orders({ customerId, onChanged }: { customerId?: string;
   const closable = picked.filter((o) => o.status === 'Partially Delivered');
   const placeable = picked.filter((o) => o.needs_round);
   const exportOrders = (list: Order[]) => downloadCsv('orders', [
-    ['Order', 'Customer', 'Placed', 'Delivery date', 'How', 'Status', 'What', 'PO', 'Total'],
+    ['Order', 'Customer', 'Placed', 'Delivery date', 'How', 'Deliver to', 'Address', 'Status', 'What', 'PO', 'Total'],
     ...list.map((o) => [o.order_number, o.customer_name, date(o.order_date),
-      o.requested_delivery_date ? date(o.requested_delivery_date) : '', howLabel(o), standing(o, today).label,
+      o.requested_delivery_date ? date(o.requested_delivery_date) : '', howLabel(o),
+      deliverName(o), o.delivery_mode === 'Delivery' ? (o.deliver_address ?? '') : '', standing(o, today).label,
       short(o.lines_summary), o.customer_po ?? '', dollars(Number(o.grand_total_cents))]),
   ]);
   /** Put on its round (25 Nov 2026): its zone's round for its day. */
@@ -832,7 +841,7 @@ export default function Orders({ customerId, onChanged }: { customerId?: string;
     }
     return (
       <tr className="order-panel-row">
-        <td colSpan={8}><div className="order-panel">{body}</div></td>
+        <td colSpan={9}><div className="order-panel">{body}</div></td>
       </tr>
     );
   };
@@ -1142,6 +1151,7 @@ export default function Orders({ customerId, onChanged }: { customerId?: string;
               {!embedded && <SortTh label="Customer" k="customer" sort={sort} onSort={onSort} />}
               <SortTh label="Delivery date" k="date" sort={sort} onSort={onSort} />
               <SortTh label="How" k="how" sort={sort} onSort={onSort} />
+              <SortTh label="Deliver to" k="to" sort={sort} onSort={onSort} />
               <SortTh label="Status" k="status" sort={sort} onSort={onSort} />
               <SortTh label="Total" k="total" sort={sort} onSort={onSort} className="num" />
               <th />
@@ -1177,6 +1187,16 @@ export default function Orders({ customerId, onChanged }: { customerId?: string;
                     )}
                     <td data-label="Delivery date">{o.delivery_mode === 'Counter' ? day(o.order_date) : day(o.requested_delivery_date)}</td>
                     <td data-label="How">{howLabel(o)}</td>
+                    <td data-label="Deliver to" className={o.delivery_mode === 'Delivery' ? 'deliver-to' : 'deliver-to deliver-none'}>
+                      {o.delivery_mode === 'Delivery' ? (
+                        <>
+                          <span className={o.deliver_main ? undefined : 'deliver-extra'}>{deliverName(o)}</span>
+                          {o.deliver_address && o.deliver_address !== deliverName(o) && (
+                            <div className="muted small">{o.deliver_address}</div>
+                          )}
+                        </>
+                      ) : <span className="muted">—</span>}
+                    </td>
                     <td data-label="Status">
                       {(() => {
                         const sg = orderStage(o);

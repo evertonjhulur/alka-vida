@@ -961,8 +961,8 @@ export async function buildServer(db: Db) {
   app.get('/api/customers/:id/statement', async (req) => {
     const { id } = req.params as { id: string };
     assertOwnCustomer(req, id);
-    const q = req.query as { from?: string; to?: string; filter?: ledger.StatementFilter; status?: string };
-    return ledger.getStatement(db, id, { from: q.from, to: q.to, filter: q.filter, status: q.status });
+    const q = req.query as { from?: string; to?: string; filter?: ledger.StatementFilter; status?: string; place?: string };
+    return ledger.getStatement(db, id, { from: q.from, to: q.to, filter: q.filter, status: q.status, place: q.place || null });
   });
 
   // The whole customer record on one screen: who they are, what they owe,
@@ -982,11 +982,11 @@ export async function buildServer(db: Db) {
   app.post('/api/customers/:id/statement/email', { preHandler: allow('admin', 'user') },
     async (req) => {
       const body = (req.body ?? {}) as {
-        from?: string; to?: string; filter?: ledger.StatementFilter; sendTo?: string; status?: string;
+        from?: string; to?: string; filter?: ledger.StatementFilter; sendTo?: string; status?: string; place?: string;
       };
       return documents.emailStatement(db, actorOf(req), (req.params as { id: string }).id,
         { from: body.from, to: body.to, filter: body.filter, sendTo: body.sendTo,
-          status: ledger.asStatementStatuses(body.status) });
+          status: ledger.asStatementStatuses(body.status), place: body.place || null });
     });
 
   // The statement as a document. A customer may download their own, the same
@@ -994,9 +994,9 @@ export async function buildServer(db: Db) {
   app.get('/api/customers/:id/statement.pdf', async (req, reply) => {
     const { id } = req.params as { id: string };
     assertOwnCustomer(req, id);
-    const q = req.query as { from?: string; to?: string; filter?: ledger.StatementFilter; status?: string };
+    const q = req.query as { from?: string; to?: string; filter?: ledger.StatementFilter; status?: string; place?: string };
     const doc = await documents.renderStatementPdf(db, id,
-      { from: q.from, to: q.to, filter: q.filter, status: q.status });
+      { from: q.from, to: q.to, filter: q.filter, status: q.status, place: q.place || null });
     return reply
       .header('content-type', 'application/pdf')
       .header('content-disposition', `inline; filename="${doc.filename}"`)

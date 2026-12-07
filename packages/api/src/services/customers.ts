@@ -12,6 +12,7 @@ import { productAvailableSql } from './brands.ts';
 import { looksLikeEmail, splitAddresses } from './compose.ts';
 import { keepSecondEmail, retireLogin } from './signup.ts';
 import { moveAccessOnMerge } from './access.ts';
+import { UNUSABLE_PASSWORD } from './invitations.ts';
 
 /**
  * Merge two customer records.
@@ -37,7 +38,17 @@ import { moveAccessOnMerge } from './access.ts';
 export async function mergeCustomers(
   db: Db,
   actor: Actor,
-  args: { survivorId: string; mergedId: string; reason?: string; keepAddress?: boolean },
+  args: {
+    survivorId: string; mergedId: string; reason?: string; keepAddress?: boolean;
+    /**
+     * The duplicate's login (4 Dec 2026). 'main': it becomes the account's
+     * login (the same person signed up again). 'colleague': it is added as
+     * another person on the account, at colleagueLevel, and the main contact
+     * stays. 'auto' (default): colleague when the account's own login has
+     * already been used, else main.
+     */
+    newLogin?: 'auto' | 'main' | 'colleague'; colleagueLevel?: 'Full' | 'Orders';
+  },
 ): Promise<{ survivorId: string; moved: Record<string, number>; addressId: string | null }> {
   requireRole(actor, 'admin');
   if (args.survivorId === args.mergedId) {
@@ -170,13 +181,38 @@ export async function mergeCustomers(
        FROM customers s CROSS JOIN customers m
        WHERE s.id = $1 AND m.id = $2`, [args.survivorId, args.mergedId]);
     if (logins.m && logins.m_role === 'customer' && (!logins.s || logins.s_role === 'customer')) {
-      await t.query(`UPDATE customers SET user_id = NULL WHERE id IN ($1, $2)`, [args.survivorId, args.mergedId]);
-      if (logins.s && logins.s !== logins.m) await retireLogin(t, logins.s);
-      await t.query(`UPDATE customers SET user_id = $2 WHERE id = $1`, [args.survivorId, logins.m]);
-      moved.login = 1;
-      // And their email is kept, as a copy address on the account.
-      const theirEmail = await t.maybeOne<{ email: string | null }>(`SELECT email FROM customers WHERE id = $1`, [args.mergedId]);
-      if (await keepSecondEmail(t, args.survivorId, theirEmail?.email ?? null)) moved.cc_email = 1;
+      // A main login that has been used belongs to someone using it: keep
+      // them, and add the newcomer beside them (Atpoint, 4 Dec 2026: Cindy
+      // Maresh signed up as "AtPoint" while Chad Mullings is the contact).
+      const used = logins.s && logins.s !== logins.m
+        ? (await t.one<{ used: boolean }>(
+          `SELECT (last_login_at IS NOT NULL OR google_sub IS NOT NULL OR password_hash <> $2) AS used
+           FROM users WHERE id = $1`, [logins.s, UNUSABLE_PASSWORD])).used
+        : false;
+      const mode = args.newLogin ?? 'auto';
+      const asColleague = !!logins.s && logins.s !== logins.m && (mode === 'colleague' || (mode === 'auto' && used));
+      if (asColleague) {
+        const level = args.colleagueLevel === 'Full' || args.colleagueLevel === 'Orders'
+          ? args.colleagueLevel : (mode === 'colleague' ? 'Orders' : 'Full');
+        await t.query(`UPDATE customers SET user_id = NULL WHERE id = $1`, [args.mergedId]);
+        await t.query(
+          `INSERT INTO account_access (customer_id, user_id, level, added_by)
+           SELECT $1, $2, $3, $4
+           WHERE NOT EXISTS (SELECT 1 FROM account_access WHERE customer_id = $1 AND user_id = $2 AND removed_at IS NULL)`,
+          [args.survivorId, logins.m, level, actor.id]);
+        moved.login_colleague = 1;
+      } else {
+        await t.query(`UPDATE customers SET user_id = NULL WHERE id IN ($1, $2)`, [args.survivorId, args.mergedId]);
+        if (logins.s && logins.s !== logins.m) await retireLogin(t, logins.s);
+        await t.query(`UPDATE customers SET user_id = $2 WHERE id = $1`, [args.survivorId, logins.m]);
+        moved.login = 1;
+        // The same person: their email is kept, as a copy address on the
+        // account. (Not for a colleague, who may be on Orders only.)
+        if (mode !== 'colleague') {
+          const theirEmail = await t.maybeOne<{ email: string | null }>(`SELECT email FROM customers WHERE id = $1`, [args.mergedId]);
+          if (await keepSecondEmail(t, args.survivorId, theirEmail?.email ?? null)) moved.cc_email = 1;
+        }
+      }
     }
 
     // Colleagues given access to the duplicate come across too (2 Dec 2026).
@@ -232,6 +268,8 @@ export interface CustomerInput {
   gctExempt?: boolean; gctExemptRef?: string | null;
   invoiceCycle?: 'PerDelivery' | 'Weekly' | 'Monthly';
   autoStatements?: boolean; autoReminders?: boolean;
+  /** Statements by location (7 Dec 2026): a combined copy grouped by address, and one per address. */
+  statementsByLocation?: boolean;
   /** Gate code, where to leave it... shown to the driver under the order. */
   deliveryInstructions?: string | null;
   whatsapp?: string | null;
@@ -305,6 +343,7 @@ function customerColumns(input: CustomerInput): Record<string, unknown> {
   if (has('gctExemptRef')) cols.gct_exempt_ref = text(input.gctExemptRef);
   if (has('autoStatements')) cols.auto_statements = input.autoStatements !== false;
   if (has('autoReminders')) cols.auto_reminders = input.autoReminders !== false;
+  if (has('statementsByLocation')) cols.statements_by_location = !!input.statementsByLocation;
   if (has('deliveryInstructions')) cols.delivery_instructions = text(input.deliveryInstructions);
   if (has('whatsapp')) cols.whatsapp = text(input.whatsapp);
   if (has('marketingOptOut')) cols.marketing_opt_out = !!input.marketingOptOut;
@@ -354,9 +393,10 @@ export async function createCustomer(
   requireRole(actor, 'admin', 'user');
   if (!input.name?.trim()) throw new RuleViolation('a customer needs a name');
   if (!input.phone?.trim()) throw new RuleViolation('a customer needs a phone number');
-  // A walk-in put on file at the counter for a receipt (New order, 11 Oct
-  // 2026) may have no email address; every other customer needs one.
-  if (!input.email?.trim() && !input.isWalkIn && !input.forGiveaway) throw new RuleViolation('a customer needs an email address');
+  // An email is optional for now (Everton, 4 Dec 2026): some customers have
+  // none. Without one they get no emailed invoices, statements or website
+  // access; reminders go by WhatsApp and paperwork is printed.
+  const warnNoEmail = !input.email?.trim() && !input.isWalkIn && !input.forGiveaway;
   if (input.deliveryZone) await assertZoneNotRetired(db, input.deliveryZone.trim());
 
   const cols = customerColumns(input);
@@ -389,6 +429,9 @@ export async function createCustomer(
     const warnings: string[] = [];
     if (!cols.delivery_zone) {
       warnings.push('No delivery zone set - delivery orders for this customer cannot be auto-routed.');
+    }
+    if (warnNoEmail) {
+      warnings.push('No email: they will not get emailed invoices, statements or reminders, and cannot use the website. Send things by WhatsApp or print them.');
     }
     return { id: row.id, warnings };
   });
@@ -465,6 +508,8 @@ export interface AddressInput {
   deliveryInstructions?: string | null;
   /** Weekdays this address takes deliveries; it is reminded on these (25 Nov 2026). */
   deliveryDays?: string[] | null;
+  /** Where this location's own statement goes (7 Dec 2026); blank = the account's email. */
+  statementEmail?: string | null;
 }
 
 export async function listAddresses(db: Db | Queryable, customerId: string) {
@@ -488,6 +533,11 @@ export async function saveAddress(
   }
   const zone = input.deliveryZone?.trim() || null;
   if (zone && isDelivery) await assertZoneUsable(db, zone);
+  const statementEmail = input.statementEmail?.trim() || null;
+  if (statementEmail) {
+    const bad = splitAddresses(statementEmail).find((a) => !looksLikeEmail(a));
+    if (bad) throw new RuleViolation(`"${bad}" is not an email address (this location's statements)`);
+  }
 
   return db.tx(async (t) => {
     // Only one billing address: marking a new one moves the flag.
@@ -505,6 +555,7 @@ export async function saveAddress(
       input.contactPerson?.trim() || null, input.phone?.trim() || null,
       input.deliveryInstructions?.trim() || null,
       isDelivery ? cleanDays(input.deliveryDays) : [],
+      statementEmail,
     ];
     let id = addressId;
     if (id) {
@@ -512,17 +563,19 @@ export async function saveAddress(
         `UPDATE customer_addresses SET label = $3, address_line1 = $4, address_line2 = $5,
            city = $6, parish = $7, is_billing = $8, is_delivery = $9, delivery_zone = $10,
            route_sequence = $11, contact_person = $12, phone = $13, delivery_instructions = $14,
-           delivery_days = $15
+           delivery_days = $15,
+           -- Left alone by a caller that does not send it (7 Dec 2026).
+           statement_email = CASE WHEN $17 THEN $16 ELSE statement_email END
          WHERE id = $1 AND customer_id = $2`,
-        [id, customerId, ...vals],
+        [id, customerId, ...vals, Object.prototype.hasOwnProperty.call(input, 'statementEmail')],
       );
     } else {
       const row = await t.one<{ id: string }>(
         `INSERT INTO customer_addresses
            (customer_id, label, address_line1, address_line2, city, parish, is_billing,
             is_delivery, delivery_zone, route_sequence, contact_person, phone, delivery_instructions,
-            delivery_days)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id`,
+            delivery_days, statement_email)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING id`,
         [customerId, ...vals],
       );
       id = row.id;

@@ -49,6 +49,13 @@ export interface PendingDelivery {
   gctExempt: boolean;
   lines: Array<InvoiceLineInput & { productName: string; lineTotal: number; bottlesPerCase: number }>;
   subtotalCents: number;
+  /**
+   * Statements by location (7 Dec 2026): where it went ('main' or the extra
+   * address's id; a collection counts as the main address), and whether the
+   * account is kept by location, so its period invoice is one per location.
+   */
+  placeKey: string;
+  byLocation: boolean;
 }
 
 /** Everything delivered or collected and not yet on an invoice. */
@@ -57,6 +64,7 @@ export async function pendingDeliveries(
 ): Promise<PendingDelivery[]> {
   const stops = await t.query<Record<string, unknown>>(
     `SELECT s.id AS stop_id, s.customer_id, c.name AS customer_name, c.invoice_cycle,
+            c.statements_by_location, CASE WHEN o.delivery_mode = 'Delivery' THEN o.address_id END AS address_id,
             o.id AS order_id, o.order_number, ds.delivery_date::text AS date,
             o.discount_percent, o.discount_fixed_cents, o.gct_exempt, o.discount_status,
             EXISTS (SELECT 1 FROM order_line_items x WHERE x.order_id = o.id AND x.comp_pending) AS comp_pending
@@ -71,6 +79,7 @@ export async function pendingDeliveries(
   );
   const pickups = await t.query<Record<string, unknown>>(
     `SELECT NULL AS stop_id, o.customer_id, c.name AS customer_name, c.invoice_cycle,
+            c.statements_by_location, CASE WHEN o.delivery_mode = 'Delivery' THEN o.address_id END AS address_id,
             o.id AS order_id, o.order_number,
             COALESCE(o.fulfilled_on, o.requested_delivery_date, o.order_date)::text AS date,
             o.discount_percent, o.discount_fixed_cents, o.gct_exempt, o.discount_status,
@@ -81,7 +90,7 @@ export async function pendingDeliveries(
      WHERE (o.delivery_mode = 'Pickup' OR o.recorded_late) AND o.status IN ('Delivered','Partially Delivered')
        AND NOT EXISTS (SELECT 1 FROM invoice_orders io WHERE io.order_id = o.id)
        AND ($1::uuid IS NULL OR o.customer_id = $1::uuid)
-     ORDER BY 7, o.order_number`,
+     ORDER BY 9, o.order_number`,
     [customerId ?? null],
   );
 
@@ -144,6 +153,8 @@ export async function pendingDeliveries(
       gctExempt: !!r.gct_exempt,
       lines: priced,
       subtotalCents: priced.reduce((a, l) => a + l.lineTotal, 0),
+      placeKey: (r.address_id as string | null) ?? 'main',
+      byLocation: !!r.statements_by_location,
     });
   }
   out.sort((a, b) => a.date.localeCompare(b.date) || a.orderNumber.localeCompare(b.orderNumber));
@@ -197,7 +208,8 @@ export async function raiseCycleInvoices(
     let from: string; let to: string; let cycle: string | null;
     if (mode === 'now' || p.cycle === 'PerDelivery') {
       from = p.date; to = today; cycle = p.cycle === 'PerDelivery' ? null : p.cycle;
-      const key = `${p.customerId}|all`;
+      // Kept by location: never one invoice across two locations (7 Dec 2026).
+      const key = `${p.customerId}|all|${p.byLocation ? p.placeKey : ''}`;
       const g = groups.get(key);
       if (g) {
         g.items.push(p);
@@ -209,7 +221,7 @@ export async function raiseCycleInvoices(
     if (period.to >= today) continue; // the week or month is still running
     ({ from, to } = period);
     cycle = p.cycle;
-    const key = `${p.customerId}|${from}`;
+    const key = `${p.customerId}|${from}|${p.byLocation ? p.placeKey : ''}`;
     const g = groups.get(key);
     if (g) g.items.push(p); else groups.set(key, { from, to, items: [p], cycle });
   }

@@ -4135,3 +4135,117 @@ FROM delivery_stops WHERE invoice_id = $1". Cause: cycleMoveCheck (2 Dec,
 - server.ts GET /api/invoices/:id: a failing cycleMoveCheck no longer stops
   the invoice opening (it only decides whether the button shows).
 - Test: maybeoneexists.test.ts. API 823 pass.
+
+## A colleague who signs up as a new company (4 Dec 2026)
+
+Why: Cindy Maresh (cmaresh@mirandrs.com, US phone) pressed Continue with
+Google and signed up as "AtPoint", while "Atpoint" (Chad Mullings, owes
+J$64,800.03) is a customer. Nothing matched but the name, so nothing caught
+it. Done by hand on 4 Dec: Cindy added to Atpoint as Orders only (People &
+logins), the empty "AtPoint" marked inactive. Everton: "go ahead" with both
+improvements below.
+
+- signup.ts: sameBusiness(a, b) (case, spaces, punctuation and Ltd/Limited/
+  Inc/Company/Co set aside; equal, or a 5+ letter name starting the other).
+  A Corporate sign-up whose name matches an active Corporate customer is
+  flagged in possible_duplicates with the phone matches; never linked or
+  emailed on a name. listSignups duplicates carry same_phone.
+- mergeCustomers: newLogin 'auto' | 'main' | 'colleague', colleagueLevel.
+  'colleague' (or 'auto' when the survivor's main login has been used: last
+  login, Google id, or a password set): the duplicate's login is added to the
+  survivor in account_access at that level (auto: Full; colleague: Orders
+  unless chosen); the main contact stays; no Cc copy. Otherwise as before
+  (the login replaces an unused one, the email kept as Cc).
+- Needs a decision > new customer: same-phone matches keep "Same customer:
+  link to X"; name matches show "A company called X is already a customer"
+  with an access choice and "Same company: add <person> to X".
+- Tests: accountlink.test.ts +4. API 827, shared 80, web 19 all pass.
+
+## Updating a customer with no email (4 Dec 2026)
+
+Everton found he couldn't save changes to a customer with no email: the form
+required one, and "No Email" typed in the upload failed the browser's email
+check. CustomerForm: Email is required only for a new customer; an existing
+one shows "None on file"; a stored value with no "@" opens blank. The server
+already allowed a blank email on update; new customers still need one.
+Test: noemailupdate.test.ts (2).
+- Later the same day: email optional for NEW customers too, "for now"
+  (Everton). createCustomer no longer refuses; it adds a warning ("No email:
+  ... send things by WhatsApp or print them") shown after Add customer. The
+  form shows the same note under an empty Email box. Test updated.
+
+## Deliver to on Orders, and the invoice's Ship to (7 Dec 2026)
+
+Everton, using Broken Plate (main address Barbican Road, plus Alti and Eggs
+And…): how do I know which order went to which address? The order already
+records it (Deliver to, customer_orders.address_id), and the round page,
+driver's stop and printed sheet showed it, but the Orders list had no address
+and the invoice's Ship to (screen and PDF) always printed the main address,
+so Alti's INV-016786 said Barbican Road.
+
+- services/deliverto.ts (new): DELIVER_TO_SQL (deliver_label,
+  deliver_address, deliver_main over o / c / ca) and invoiceShipTo(): the
+  places an invoice's delivery orders went to (invoice_orders plus the orders
+  its lines came from), main address first. Empty for collections, counter
+  sales, opening balances and credit notes: those keep the old Ship to.
+- listOrders: LEFT JOINs customer_addresses and returns the three fields.
+- Orders screen and the customer's Orders tab: new sortable "Deliver to"
+  column (name in bold for an extra address, "Main address" otherwise, the
+  street underneath; dash for a collection). In the CSV too. Phones: a
+  "To ..." line.
+- getInvoiceDetail returns shipTo. Invoice screen: "Delivered to" beside
+  Billed to. PDF: Ship to is the order's address. An invoice covering several
+  places (weekly / monthly) lists each (up to 4, then "and N more") and every
+  line says "To: <place>". The PDF's top band now allows for lines that wrap.
+- NOT built: statements by location (sub-accounts phase 2). Still waiting on
+  whether Broken Plate pays as one company or each location pays its own.
+- Tests: deliverto.test.ts (4). API 827, shared 80, web 19 pass; typecheck
+  and build clean. Checked on a local copy: Orders, Broken Plate's Orders
+  tab, the invoice screen and both PDFs.
+- Web build: dist/assets/index-CJI3R4ne.js and index-ZXosEUyd.css.
+
+## Statements by location (7 Dec 2026), sub-accounts phase 2
+
+Everton: Broken Plate pays as one company now but will pay by location later,
+so statements by location plus a combined statement. Built on the "Deliver to"
+work above.
+
+- Migration 057: customers.statements_by_location (off for everyone),
+  customer_addresses.statement_email.
+- Office: customer form, invoicing section, tick "Statements by location".
+  Other addresses: "Email for this location's statement (optional)".
+- Which location each item belongs to (deliverto.ts accountPlaces):
+  * an invoice: where its delivery orders went; none (collection, counter
+    sale, QuickBooks opening balance) = the main address; two or more (an
+    older weekly / monthly invoice) = "More than one location";
+  * a credit note: with the invoice it is against (or first applied to),
+    else "On the account";
+  * a payment: with the invoice it was applied to; money left on account =
+    "On the account". Every row is in exactly one location, so the locations
+    add up to the account balance.
+- getStatement(place?): kept by location and not narrowed, it returns
+  sections (each location's opening, entries, closing) and places; with
+  place = an address id / 'main', only that location. Unknown place refused.
+- PDF: the combined (head-office) copy has "Balance by location" under the
+  header band, then each location under its own heading with its own balance
+  forward, running balance and balance; age analysis and bottles are the
+  whole account. A location's copy is addressed to that location (name,
+  Attn: its contact, its address and statement email), "Location" in the
+  facts, its age analysis only, no bottles block.
+- Statement… dialog: a Location choice (All locations, combined, or one
+  location); the preview shows each location's balance. Email… carries the
+  location; the send screen defaults To the location's statement email.
+- Portal / statement screen: Location choice, the balance-by-location table
+  (click a name to see only it), and each location's table.
+- Monthly statements: the account's email gets the combined copy as before;
+  each location with a statement email and something owed also gets its own
+  (auto_emails period_key "YYYY-MM <place>").
+- Weekly / monthly invoices: for an account kept by location, one invoice
+  per location per period (cycles.ts group key adds the place).
+- NOT built yet: "each location pays its own" (a payment recorded against a
+  location clearing only its invoices). Today payments still go oldest
+  first across the account, which matches how Broken Plate pays now.
+- Tests: bylocation.test.ts (6). API 839, web 19 pass; typecheck and build
+  clean. Checked on a local copy with Broken Plate's 30 Nov figures:
+  dialog, portal statement, combined and Alti PDFs.
+- Web build: dist/assets/index-CAmlqVUi.js and index-CohMtw_X.css.

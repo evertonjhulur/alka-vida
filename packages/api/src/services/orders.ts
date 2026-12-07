@@ -10,6 +10,7 @@ import type { Actor } from './core.ts';
 import { audit, businessTimeNow, businessToday, getSetting, nextNumber, num, requireRole } from './core.ts';
 import { assertAvailable } from './brands.ts';
 import { NEEDS_ROUND_SQL, shortDay } from './noround.ts';
+import { DELIVER_TO_SQL } from './deliverto.ts';
 import {
   applyComplimentary, approvedOneOffs, closeComplimentaryRequests, insertOrderLines, requestComplimentary,
 } from './complimentary.ts';
@@ -1280,6 +1281,10 @@ export async function listOrders(
    */
   return db.query(
     `SELECT o.*, c.name AS customer_name, c.delivery_zone AS customer_zone, c.email AS customer_email,
+            -- Where it goes (7 Dec 2026): the extra address picked on the
+            -- order, else the main one. Several-address customers like Broken
+            -- Plate could not tell their orders apart on the list.
+            ${DELIVER_TO_SQL},
             EXISTS (SELECT 1 FROM order_line_items cx WHERE cx.order_id = o.id AND cx.comp_pending) AS comp_waiting,
             EXISTS (SELECT 1 FROM order_line_items cx WHERE cx.order_id = o.id AND cx.complimentary) AS has_complimentary,
             c.invoice_cycle AS customer_invoice_cycle,
@@ -1328,6 +1333,7 @@ export async function listOrders(
                WHERE oli.order_id = o.id AND oli.delivered_total < oli.total_bottles) END AS remaining_summary
      FROM customer_orders o
      JOIN customers c ON c.id = o.customer_id
+     LEFT JOIN customer_addresses ca ON ca.id = o.address_id
      LEFT JOIN LATERAL (
        SELECT s2.* FROM delivery_stops s2 JOIN delivery_sheets d2 ON d2.id = s2.delivery_sheet_id
         WHERE s2.order_id = o.id ORDER BY d2.delivery_date DESC, d2.created_at DESC LIMIT 1

@@ -51,7 +51,13 @@ export function periodDates(p: Period, today = todayInJamaica()): { from: string
   }
 }
 
-interface Preview { openingBalanceCents: number; closingBalanceCents: number; entries: unknown[] }
+interface Preview {
+  openingBalanceCents: number; closingBalanceCents: number; entries: unknown[];
+  /** Statements by location (7 Dec 2026). */
+  byLocation?: boolean; placeName?: string | null;
+  places?: Array<{ key: string; name: string; address: string | null; email: string | null }>;
+  sections?: Array<{ key: string; name: string; closingBalanceCents: number; entries: unknown[] }> | null;
+}
 
 export default function StatementDialog({
   customerId: given, customerName, customerEmail, onClose, onDone,
@@ -70,6 +76,9 @@ export default function StatementDialog({
   const [to, setTo] = useState(periodDates('this-month').to);
   const [show, setShow] = useState<(typeof SHOW)[number]>('All');
   const [state, setState] = useState<string[]>([]);
+  /** '' = the whole account (by location when it is kept that way); else one location. */
+  const [place, setPlace] = useState('');
+  const [places, setPlaces] = useState<NonNullable<Preview['places']>>([]);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -96,6 +105,7 @@ export default function StatementDialog({
     if (to) q.set('to', to);
     if (show !== 'All') q.set('filter', show);
     if (state.length) q.set('status', state.join(','));
+    if (place) q.set('place', place);
     return q;
   };
 
@@ -106,10 +116,19 @@ export default function StatementDialog({
     if (!customerId || badRange) { setPreview(null); return; }
     let live = true;
     api.get<Preview>(`/api/customers/${customerId}/statement?${params()}`)
-      .then((p) => { if (live) setPreview(p); })
+      .then((p) => {
+        if (!live) return;
+        setPreview(p);
+        // The locations to choose from, once known (kept by location only).
+        if (p.byLocation && p.places?.length) setPlaces(p.places.filter((x) => x.key !== 'several' && x.key !== 'account'));
+        else if (!place) setPlaces([]);
+      })
       .catch(() => { if (live) setPreview(null); });
     return () => { live = false; };
-  }, [customerId, from, to, show, state]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [customerId, from, to, show, state, place]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Another customer: back to the whole account.
+  useEffect(() => { setPlace(''); setPlaces([]); }, [customerId]);
 
   const picked = customers.find((c) => c.id === customerId);
   const name = customerName ?? picked?.name ?? 'customer';
@@ -132,7 +151,8 @@ export default function StatementDialog({
    */
   function emailIt() {
     openSend({ kind: 'statement', ids: [customerId], from: from || null, to: to || null,
-      filter: show !== 'All' ? show : null, status: state.length ? state.join(',') : null });
+      filter: show !== 'All' ? show : null, status: state.length ? state.join(',') : null,
+      place: place || null });
     onDone(`Statement for ${name}, ${span}: the email opened in a new tab.`);
     onClose();
   }
@@ -177,6 +197,26 @@ export default function StatementDialog({
           {badRange && <p className="small" style={{ color: 'var(--bad)', margin: 0 }}>The From date is after the To date.</p>}
         </fieldset>
 
+        {places.length > 0 && (
+          <div className="field">
+            <label htmlFor="st-place">Location</label>
+            <select id="st-place" value={place} onChange={(e) => setPlace(e.target.value)}>
+              <option value="">All locations, combined (head office copy)</option>
+              {places.map((p) => (
+                <option key={p.key} value={p.key}>{p.name} only{p.address ? `, ${p.address}` : ''}</option>
+              ))}
+            </select>
+            {place && (
+              <div className="muted small">
+                Only this location's invoices and payments.
+                {' '}{places.find((p) => p.key === place)?.email
+                  ? `Email goes to ${places.find((p) => p.key === place)?.email}.`
+                  : "Email goes to the account's address (this location has none of its own)."}
+              </div>
+            )}
+          </div>
+        )}
+
         <details className="st-more">
           <summary>More choices</summary>
           <div className="row" style={{ marginTop: 8 }}>
@@ -197,6 +237,14 @@ export default function StatementDialog({
             {preview.closingBalanceCents < 0
               ? <>In credit <strong>{money(-preview.closingBalanceCents)}</strong>.</>
               : <>Balance due <strong>{money(preview.closingBalanceCents)}</strong>.</>}
+            {preview.sections && preview.sections.length > 0 && (
+              <span className="st-places">
+                {preview.sections.map((sec) => (
+                  <span key={sec.key}>{sec.name}: {sec.closingBalanceCents < 0
+                    ? `${money(-sec.closingBalanceCents)} in credit` : money(sec.closingBalanceCents)}</span>
+                ))}
+              </span>
+            )}
           </p>
         )}
 

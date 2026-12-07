@@ -24,6 +24,7 @@ import { filledWording } from './emailwording.ts';
 import { getQuotation, issueAcceptToken, quoteAcceptLink } from './quotations.ts';
 import { getPurchaseOrder } from './inventory.ts';
 import { raiseCycleInvoices } from './cycles.ts';
+import { getStatement } from './ledger.ts';
 
 /* ------------------------------------------------------------------ */
 /* Quotation                                                           */
@@ -729,6 +730,39 @@ export async function runAutomation(db: Db, actor: Actor, opts: { today?: string
       } catch (err) {
         await logAuto(db, 'Statement', c.id, null, month, (err as Error).message, false);
         out.problems.push(`${c.name}: ${(err as Error).message}`);
+      }
+    }
+
+    /*
+     * Statements by location (7 Dec 2026): the account's own email gets the
+     * combined copy above; each location with its own statement email and a
+     * balance gets its own copy too, once a month.
+     */
+    const kept = await db.query<{ id: string; name: string }>(
+      `SELECT c.id, c.name FROM customers c
+       WHERE (c.active OR c.merged_into_id IS NULL) AND NOT c.is_walk_in
+         AND c.auto_statements AND c.statements_by_location
+         AND EXISTS (SELECT 1 FROM customer_addresses a WHERE a.customer_id = c.id
+                      AND a.statement_email IS NOT NULL AND btrim(a.statement_email) <> '')`,
+    );
+    for (const c of kept) {
+      const st = await getStatement(db, c.id);
+      for (const sec of st.sections ?? []) {
+        const place = st.places.find((p) => p.key === sec.key);
+        if (!place?.email || sec.closingBalanceCents <= 0) continue;
+        const key = `${month} ${sec.key}`;
+        const done = await db.maybeOne(
+          `SELECT 1 FROM auto_emails WHERE customer_id = $1 AND kind = 'Statement' AND period_key = $2 AND ok`,
+          [c.id, key]);
+        if (done) continue;
+        try {
+          const r = await emailStatement(db, actor, c.id, { category: 'statements', place: sec.key });
+          await logAuto(db, 'Statement', c.id, r.sentTo, key, `monthly statement, ${sec.name}`, true);
+          out.statements += 1;
+        } catch (err) {
+          await logAuto(db, 'Statement', c.id, null, key, (err as Error).message, false);
+          out.problems.push(`${c.name}, ${sec.name}: ${(err as Error).message}`);
+        }
       }
     }
   }

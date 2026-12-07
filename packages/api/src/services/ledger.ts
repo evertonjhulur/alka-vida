@@ -11,8 +11,9 @@
  */
 
 import type { Db, Queryable } from '../db/index.ts';
-import type { Cents } from '@alka/shared';
+import { RuleViolation, type Cents } from '@alka/shared';
 import { BUSINESS_TIMEZONE, num } from './core.ts';
+import { PLACE_ACCOUNT, PLACE_MAIN, accountPlaces, placeOrder, type Place } from './deliverto.ts';
 
 /**
  * The business operates in Jamaica. Statement periods are cut on Jamaican
@@ -98,9 +99,32 @@ export interface StatementEntry {
   runningBalanceCents: Cents;
 }
 
+/** One location's part of the account (statements by location, 7 Dec 2026). */
+export interface StatementSection {
+  key: string;
+  name: string;
+  address: string | null;
+  openingBalanceCents: Cents;
+  closingBalanceCents: Cents;
+  entries: StatementEntry[];
+}
+
 export interface Statement {
   customerId: string;
   customerName: string;
+  /** The account is kept by location (customers.statements_by_location). */
+  byLocation: boolean;
+  /** Narrowed to one location: its key, name and address; else nulls. */
+  place: string | null;
+  placeName: string | null;
+  placeAddress: string | null;
+  /** A location's own contact and statement email (null: the account's). */
+  placeContact: string | null;
+  placeEmail: string | null;
+  /** Kept by location and not narrowed to one: each location's part, in order. */
+  sections: StatementSection[] | null;
+  /** Kept by location: the locations with any activity, for the screens' choice. */
+  places: Array<{ key: string; name: string; address: string | null; email: string | null }>;
   from: string | null;
   to: string | null;
   /** When narrowed to invoices in some states: their names, "Open or Overdue". */
@@ -115,7 +139,9 @@ export async function getStatement(
   db: Db,
   customerId: string,
   opts: { from?: string | null; to?: string | null; filter?: StatementFilter;
-          status?: StatementStatus | string | string[] | null } = {},
+          status?: StatementStatus | string | string[] | null;
+          /** One location only (statements by location, 7 Dec 2026). */
+          place?: string | null } = {},
 ): Promise<Statement> {
   const filter = opts.filter ?? 'All';
   const statuses = asStatementStatuses(opts.status);
@@ -124,9 +150,11 @@ export async function getStatement(
   const from = opts.from ?? null;
   const to = opts.to ?? null;
 
-  const customer = await db.one<{ name: string }>(
-    `SELECT name FROM customers WHERE id = $1`, [customerId],
+  const customer = await db.one<{ name: string; statements_by_location: boolean }>(
+    `SELECT name, statements_by_location FROM customers WHERE id = $1`, [customerId],
   );
+  const byLocation = !!customer.statements_by_location;
+  const wantPlace = opts.place?.trim() || null;
 
   // One chronological stream. Invoices, credit notes, payments, reversals and
   // reassignment markers are interleaved by date, never segregated.
@@ -225,43 +253,97 @@ export async function getStatement(
     : filter === 'Invoices' ? t === 'Invoice' || t === 'Credit Note'
     : t === 'Payment' || t === 'Reversal';
 
-  // The opening balance is everything before the window, so the running
-  // balance inside the window is still true rather than starting from zero.
-  let running = 0;
-  let opening = 0;
-  const entries: StatementEntry[] = [];
+  // Narrowed to some states: only those invoices and the money against them
+  // count, for the balances as well as the lines.
+  const kept = rows.filter((r) => !only || (r.invoice_id && only.has(r.invoice_id)));
 
-  for (const r of rows) {
-    // Narrowed to one state: only those invoices and the money against them
-    // count, for the balances as well as the lines.
-    if (only && !(r.invoice_id && only.has(r.invoice_id))) continue;
-    const date = String(r.entry_date);
-    const amount = num(r.amount_cents);
-    if (!inRange(date)) {
-      if (!from || date.slice(0, 10) < from) {
-        running += amount;
-        opening = running;
+  /**
+   * The balances and lines over some rows. The opening balance is everything
+   * before the window, so the running balance inside the window is still true
+   * rather than starting from zero.
+   */
+  const fold = (list: typeof rows) => {
+    let running = 0;
+    let opening = 0;
+    const entries: StatementEntry[] = [];
+    for (const r of list) {
+      const date = String(r.entry_date);
+      const amount = num(r.amount_cents);
+      if (!inRange(date)) {
+        if (!from || date.slice(0, 10) < from) {
+          running += amount;
+          opening = running;
+        }
+        continue;
       }
-      continue;
+      running += amount;
+      if (!matchesFilter(r.type)) continue;
+      entries.push({
+        date: date.slice(0, 10),
+        type: r.type,
+        description: r.description,
+        reference: r.reference,
+        amountCents: amount,
+        runningBalanceCents: running,
+      });
     }
-    running += amount;
-    if (!matchesFilter(r.type)) continue;
-    entries.push({
-      date: date.slice(0, 10),
-      type: r.type,
-      description: r.description,
-      reference: r.reference,
-      amountCents: amount,
-      runningBalanceCents: running,
-    });
+    return { opening, closing: running, entries };
+  };
+
+  /*
+   * By location (7 Dec 2026). Every row belongs to exactly one location, so
+   * the locations' balances add up to the account's: an invoice where its
+   * deliveries went, a credit note with its invoice, a payment with the
+   * invoice it was applied to, and money left on the account under "On the
+   * account".
+   */
+  let placeInfo: Place | null = null;
+  let sections: StatementSection[] | null = null;
+  let placeList: Statement['places'] = [];
+  let shown = kept;
+  if (byLocation || wantPlace) {
+    const { places, placeOf } = await accountPlaces(db, customerId);
+    const keyOf = (r: (typeof rows)[number]) => {
+      if (r.type === 'Reassignment' || !r.invoice_id) return PLACE_ACCOUNT;
+      return placeOf.get(r.invoice_id) ?? (r.type === 'Invoice' ? PLACE_MAIN : PLACE_ACCOUNT);
+    };
+    const groups = new Map<string, typeof rows>();
+    for (const r of kept) {
+      const k = keyOf(r);
+      groups.set(k, [...(groups.get(k) ?? []), r]);
+    }
+    const used = [...places.values()].filter((p) => groups.has(p.key)).sort(placeOrder);
+    placeList = used.map((p) => ({ key: p.key, name: p.name, address: p.address, email: p.email }));
+    if (wantPlace) {
+      placeInfo = places.get(wantPlace) ?? null;
+      if (!placeInfo) throw new RuleViolation('that location is not on this account');
+      shown = groups.get(wantPlace) ?? [];
+    } else {
+      sections = [];
+      for (const p of used) {
+        const f = fold(groups.get(p.key) ?? []);
+        if (f.entries.length === 0 && f.opening === 0 && f.closing === 0) continue;
+        sections.push({ key: p.key, name: p.name, address: p.address,
+          openingBalanceCents: f.opening, closingBalanceCents: f.closing, entries: f.entries });
+      }
+    }
   }
 
+  const whole = fold(shown);
   return {
     customerId,
     customerName: customer.name,
+    byLocation,
+    place: placeInfo?.key ?? null,
+    placeName: placeInfo?.name ?? null,
+    placeAddress: placeInfo?.address ?? null,
+    placeContact: placeInfo?.contact ?? null,
+    placeEmail: placeInfo?.email ?? null,
+    sections,
+    places: placeList,
     from, to, status, statuses,
-    openingBalanceCents: opening,
-    closingBalanceCents: running,
-    entries,
+    openingBalanceCents: whole.opening,
+    closingBalanceCents: whole.closing,
+    entries: whole.entries,
   };
 }

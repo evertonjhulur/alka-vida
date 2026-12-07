@@ -18,13 +18,15 @@ interface Address {
   delivery_zone: string | null; route_sequence: number; contact_person: string | null; phone: string | null;
   delivery_instructions?: string | null;
   delivery_days?: string[] | null;
+  /** Where this location's own statement goes (7 Dec 2026). */
+  statement_email?: string | null;
 }
 interface Zone { id: string; name: string; retired_at: string | null; run_days: string[] | null }
 
 const BLANK_ADDR = {
   label: '', addressLine1: '', addressLine2: '', city: '', parish: '',
   isBilling: false, isDelivery: true, deliveryZone: '', routeSequence: '0', contactPerson: '', phone: '',
-  deliveryInstructions: '', deliveryDays: [] as string[],
+  deliveryInstructions: '', deliveryDays: [] as string[], statementEmail: '',
 };
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
@@ -52,6 +54,7 @@ export function AddressesPanel({ customerId }: { customerId: string }) {
       contactPerson: a.contact_person ?? '', phone: a.phone ?? '',
       deliveryInstructions: a.delivery_instructions ?? '',
       deliveryDays: a.delivery_days ?? [],
+      statementEmail: a.statement_email ?? '',
     } : { ...BLANK_ADDR, deliveryDays: [] });
   };
 
@@ -103,6 +106,7 @@ export function AddressesPanel({ customerId }: { customerId: string }) {
               {(a.contact_person || a.phone) && (
                 <div className="muted small">{[a.contact_person, a.phone].filter(Boolean).join(' · ')}</div>
               )}
+              {a.statement_email && <div className="muted small">Statements to {a.statement_email}</div>}
             </div>
             <div className="row" style={{ gap: 6 }}>
               <button type="button" className="secondary" onClick={() => open(a)}>Change</button>
@@ -203,6 +207,17 @@ export function AddressesPanel({ customerId }: { customerId: string }) {
                      onChange={(e) => setF({ ...f, deliveryInstructions: e.target.value })} />
             </div>
           </div>
+          {f.isDelivery && (
+            <div className="field" style={{ maxWidth: 420 }}>
+              <label htmlFor="ad-stmt">Email for this location's statement (optional)</label>
+              <input id="ad-stmt" type="email" value={f.statementEmail} placeholder="accounts@branch.com"
+                     onChange={(e) => setF({ ...f, statementEmail: e.target.value })} />
+              <div className="muted small">
+                For accounts kept by location: this address's own statement goes here, monthly and from Statement…
+                Left blank, it goes to the account's email.
+              </div>
+            </div>
+          )}
           <div className="row">
             <button disabled={busy}>{busy ? 'Saving…' : 'Save address'}</button>
             <button type="button" className="secondary" onClick={() => setEditing(null)}>Cancel</button>

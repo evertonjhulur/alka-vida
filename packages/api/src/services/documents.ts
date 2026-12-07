@@ -26,6 +26,7 @@ import { getStatement, invoicesInStatuses, type StatementFilter, type StatementS
 import { customerEmail } from './emailkit.ts';
 import { bottleAccount } from './bottles.ts';
 import { type Compose, type Outgoing, outgoing, savedCopies, auditAddresses } from './compose.ts';
+import { type ShipPlace, accountPlaces, placeLine, placeTag } from './deliverto.ts';
 import { filledWording } from './emailwording.ts';
 
 /** The logo's colours (Everton chose them over the old teal, 28 Sep 2026). */
@@ -347,6 +348,14 @@ async function drawInvoice(doc: PDFKit.PDFDocument, db: Db, invoiceId: string) {
 
   const shipTo = await db.maybeOne<{ delivery_address: string | null }>(
     `SELECT delivery_address FROM customers WHERE id = $1`, [ledger.customerId]);
+  // Where the deliveries on it went (7 Dec 2026): the order's own address.
+  // Before, Ship to was always the main address, so Broken Plate's invoice for
+  // Alti said Barbican Road. Several places: each is listed, and each line
+  // says which place it went to.
+  const places = (detail as unknown as { shipTo?: ShipPlace[] }).shipTo ?? [];
+  const placeOfOrder = new Map<string, string>();
+  if (places.length > 1) for (const p of places) for (const id of p.orderIds) placeOfOrder.set(id, placeTag(p));
+  const MAX_PLACES = 4;
 
   /* 1. Title, company, logo */
   // A voided one still prints (for the file), clearly marked (26 Oct 2026).
@@ -355,7 +364,13 @@ async function drawInvoice(doc: PDFKit.PDFDocument, db: Db, invoiceId: string) {
   /* 2. The band: who it is for, then the invoice's own details */
   const billLines = [customer.name, customer.attention ? `Attn: ${customer.attention}` : '',
     customer.address ?? '', customer.phone ?? '', customer.email ?? ''].filter(Boolean);
-  const shipLines = [customer.name, shipTo?.delivery_address ?? customer.address ?? ''].filter(Boolean);
+  const shipLines = places.length === 1
+    ? [customer.name, places[0].label ?? '', places[0].address ?? ''].filter(Boolean)
+    : places.length > 1
+      ? [customer.name,
+         ...places.slice(0, MAX_PLACES).map((p) => placeLine(p)),
+         ...(places.length > MAX_PLACES ? [`and ${places.length - MAX_PLACES} more`] : [])]
+      : [customer.name, shipTo?.delivery_address ?? customer.address ?? ''].filter(Boolean);
   const details: Array<[string, string]> = [
     [isCN ? 'Credit note no.' : 'Invoice no.', ledger.invoiceNumber],
     [isCN ? 'Date' : 'Invoice date', dmy(ledger.invoiceDate)],
@@ -376,7 +391,12 @@ async function drawInvoice(doc: PDFKit.PDFDocument, db: Db, invoiceId: string) {
   if (isCN && linked) details2.push(['Against invoice', linked.invoice_number]);
   if (ledger.gct_exempt && customer.gct_exempt_ref) details2.push(['GCT exemption', customer.gct_exempt_ref]);
 
-  const topH = 22 + 14 + Math.max(billLines.length, shipLines.length) * 12.5;
+  // Lines that wrap count twice (7 Dec 2026: a Ship to listing several places).
+  const drawn = (rows: string[], w: number) => rows.reduce((n, line, i) => {
+    doc.font(R).fontSize(i === 0 ? 10 : 9);
+    return n + Math.max(1, Math.ceil(doc.widthOfString(line) / w));
+  }, 0);
+  const topH = 22 + 14 + Math.max(drawn(billLines, 280), drawn(shipLines, 212)) * 12.5;
   const detH = 22 + 14 + Math.max(details.length, details2.length) * 13.5;
   band(doc, y, topH + detH + 8);
   labelled(doc, isCN ? 'Credit to' : 'Bill to', billLines, PAGE_L, y + 18, 280);
@@ -426,6 +446,11 @@ async function drawInvoice(doc: PDFKit.PDFDocument, db: Db, invoiceId: string) {
     if (/^5\s*gal/i.test(size)) return '19 litres (5 Gallon)';
     return [size, bpc > 0 ? `case of ${bpc}` : ''].filter(Boolean).join(', ');
   };
+  /** "To: Alti" under a line, when the invoice covers several places. */
+  const toWhere = (l: Record<string, unknown>) => {
+    const tag = l.order_id ? placeOfOrder.get(String(l.order_id)) : undefined;
+    return tag ? `\nTo: ${tag}` : '';
+  };
   const rows: Array<{ date: string; prod: string; desc: string; qty: string; rate: string; amt: string }> =
     lines.map((l) => {
       const cases = num(l.cases as number);
@@ -437,7 +462,7 @@ async function drawInvoice(doc: PDFKit.PDFDocument, db: Db, invoiceId: string) {
         return {
           date: dmy(l.delivered_on ?? ledger.invoiceDate),
           prod: String(l.product_name ?? ''),
-          desc: describe(l) + `\nComplimentary${value ? ` (value ${cash(value)} each)` : ''}` + (l.reference ? `\n${String(l.reference)}` : ''),
+          desc: describe(l) + `\nComplimentary${value ? ` (value ${cash(value)} each)` : ''}` + (l.reference ? `\n${String(l.reference)}` : '') + toWhere(l),
           qty: cases > 0 ? `${cases} cs` : String(loose),
           rate: cash(0), amt: cash(0),
         };
@@ -445,7 +470,7 @@ async function drawInvoice(doc: PDFKit.PDFDocument, db: Db, invoiceId: string) {
       return {
         date: dmy(l.delivered_on ?? ledger.invoiceDate),
         prod: String(l.product_name ?? ''),
-        desc: describe(l) + (l.reference ? `\n${String(l.reference)}` : ''),
+        desc: describe(l) + (l.reference ? `\n${String(l.reference)}` : '') + toWhere(l),
         qty: cases > 0 ? `${cases} cs` : String(loose),
         rate: cash(Math.abs(unit)), amt: cash(isCN ? Math.abs(num(l.line_total_cents as number)) : num(l.line_total_cents as number)),
       };
@@ -628,6 +653,9 @@ export interface StatementDocument {
   pdf: Buffer;
   customerName: string;
   customerEmail: string | null;
+  /** A location's own copy (7 Dec 2026): its name, and what it owes over the window. */
+  placeName?: string | null;
+  placeBalanceCents?: number | null;
 }
 
 /**
@@ -647,11 +675,20 @@ export async function renderStatementPdf(
   db: Db,
   customerId: string,
   opts: { from?: string | null; to?: string | null; filter?: StatementFilter;
-          status?: StatementStatus | string | string[] | null } = {},
+          status?: StatementStatus | string | string[] | null;
+          /** One location only (statements by location, 7 Dec 2026). */
+          place?: string | null } = {},
 ): Promise<StatementDocument> {
   const statement = await getStatement(db, customerId, opts);
   // Narrowed to invoices in one state: the age analysis follows it.
-  const onlyIds = statement.statuses.length ? await invoicesInStatuses(db, customerId, statement.statuses) : null;
+  let onlyIds = statement.statuses.length ? await invoicesInStatuses(db, customerId, statement.statuses) : null;
+  // One location: the age analysis is that location's invoices only.
+  const onePlace = statement.place;
+  if (onePlace) {
+    const { placeOf } = await accountPlaces(db, customerId);
+    const here = [...placeOf.entries()].filter(([, k]) => k === onePlace).map(([id]) => id);
+    onlyIds = onlyIds ? onlyIds.filter((id) => here.includes(id)) : here;
+  }
 
   // The billing address when one is marked, the main address otherwise.
   const bt = await billTo(db, customerId);
@@ -685,7 +722,10 @@ export async function renderStatementPdf(
   );
 
   // Bottles they are holding, over the same window as the ledger.
-  const bottles = await bottleAccount(db, customerId, { from: opts.from, to: opts.to });
+  // A location's own copy leaves them out: bottles are counted for the account.
+  const bottles = onePlace
+    ? { closingHolding: 0 }
+    : await bottleAccount(db, customerId, { from: opts.from, to: opts.to });
   // What one of our bottles costs THIS customer to buy, GCT included the way
   // every amount on the statement is (the footer says so): their price list
   // or special price for the bottle charge, else the standard price.
@@ -711,8 +751,13 @@ export async function renderStatementPdf(
   let y = await docHeader(doc, db, 'STATEMENT');
 
   /* 2. The band: who it is for on the left, the statement's figures on the right */
-  const toLines = [customer.name, customer.attention ? `Attn: ${customer.attention}` : '',
-    customer.delivery_address ?? '', customer.phone ?? '', customer.email ?? ''].filter(Boolean);
+  const toLines = onePlace
+    // A location's own copy: addressed to that location (7 Dec 2026).
+    ? [customer.name, statement.placeName ?? '',
+       statement.placeContact ? `Attn: ${statement.placeContact}` : (customer.attention ? `Attn: ${customer.attention}` : ''),
+       statement.placeAddress ?? '', statement.placeEmail ?? customer.email ?? ''].filter(Boolean)
+    : [customer.name, customer.attention ? `Attn: ${customer.attention}` : '',
+       customer.delivery_address ?? '', customer.phone ?? '', customer.email ?? ''].filter(Boolean);
   const facts: Array<[string, string]> = [
     ['Statement date', dmy(businessToday())],
     ['Period', statement.from || statement.to
@@ -721,6 +766,7 @@ export async function renderStatementPdf(
   ];
   if (customer.payment_terms) facts.push(['Terms', customer.payment_terms]);
   if (statement.status) facts.push(['Showing', `${statement.status} invoices only`]);
+  if (onePlace) facts.push(['Location', statement.placeName ?? '']);
   const bandH = 30 + Math.max(toLines.length * 12.5 + 12, facts.length * 15 + 34);
   band(doc, y, bandH);
   labelled(doc, 'To', toLines, PAGE_L, y + 18, 280);
@@ -736,6 +782,25 @@ export async function renderStatementPdf(
   doc.font(B).fontSize(9.5).fillColor(INK).text(inCredit ? 'In credit' : 'Total due', 360, fy + 2, { width: 90 });
   doc.font(B).fontSize(13).text(`JMD ${cash(Math.abs(closing)).replace('$', '')}`, 430, fy, { width: PAGE_R - 430, align: 'right' });
   y += bandH + 22;
+
+  // The combined copy opens with what each location owes (7 Dec 2026).
+  if (statement.sections && statement.sections.length > 0) {
+    doc.font(B).fontSize(9.5).fillColor(INK).text('Balance by location', PAGE_L, y);
+    y = doc.y + 6;
+    for (const sec of statement.sections) {
+      const label = sec.address ? `${sec.name}, ${sec.address}` : sec.name;
+      doc.font(R).fontSize(9).fillColor(INK).text(label, PAGE_L + 10, y, { width: 380 });
+      const ly = doc.y;
+      const v = sec.closingBalanceCents;
+      doc.text(v < 0 ? `${cash(-v).replace('$', '')} in credit` : cash(v).replace('$', ''), 400, y, { width: PAGE_R - 400, align: 'right' });
+      y = Math.max(ly, doc.y) + 4;
+    }
+    doc.moveTo(400, y).lineTo(PAGE_R, y).strokeColor(RULE).lineWidth(0.6).stroke();
+    y += 5;
+    doc.font(B).fontSize(9).fillColor(INK).text(inCredit ? 'Account in credit' : 'Account total', PAGE_L + 10, y, { width: 380 });
+    doc.text(`JMD ${cash(Math.abs(closing)).replace('$', '')}`, 400, y, { width: PAGE_R - 400, align: 'right' });
+    y = doc.y + 22;
+  }
 
   /* 3. The ledger: date, description, amount, running balance */
   const c = { date: { x: PAGE_L + 10, w: 70 }, desc: { x: 128, w: 250 }, amt: { x: 388, w: 84 }, bal: { x: 478, w: 84 } };
@@ -765,8 +830,11 @@ export async function renderStatementPdf(
     return d.toISOString().slice(0, 10);
   };
   const plain = (cents: number) => cash(cents).replace('$', '');
-  line(statement.from ? dmy(dayBefore(String(statement.from))) : '', 'Balance forward', '', plain(statement.openingBalanceCents), true);
-  y += 6;
+  const sections = statement.sections && statement.sections.length > 0 ? statement.sections : null;
+  if (!sections) {
+    line(statement.from ? dmy(dayBefore(String(statement.from))) : '', 'Balance forward', '', plain(statement.openingBalanceCents), true);
+    y += 6;
+  }
   const words = (e: (typeof statement.entries)[number]) => {
     if (e.type === 'Invoice') return `Invoice ${e.reference}`;
     if (e.type === 'Credit Note') return `Credit note ${e.reference}`;
@@ -775,10 +843,36 @@ export async function renderStatementPdf(
     return e.description.startsWith('Payment received, applied to ')
       ? `Payment, ${e.reference}` : 'Payment, on account';
   };
-  for (const e of statement.entries) {
-    line(dmy(e.date), words(e), plain(e.amountCents), plain(e.runningBalanceCents));
+  if (sections) {
+    /*
+     * The combined copy (statements by location, 7 Dec 2026): each location
+     * under its own heading, its own balance forward and running balance,
+     * and what it owes. The locations add up to the account's balance.
+     */
+    sections.forEach((sec, n) => {
+      if (y > 620) { doc.addPage(); y = 50; head(); }
+      if (n > 0) y += 8;
+      doc.font(B).fontSize(10).fillColor(INK).text(sec.name, c.date.x, y, { width: 300 });
+      if (sec.address) doc.font(R).fontSize(8.5).fillColor(SOFT).text(sec.address, c.date.x, doc.y + 1, { width: 380 });
+      y = doc.y + 6;
+      line(statement.from ? dmy(dayBefore(String(statement.from))) : '', 'Balance forward', '', plain(sec.openingBalanceCents), true);
+      for (const e of sec.entries) {
+        line(dmy(e.date), words(e), plain(e.amountCents), plain(e.runningBalanceCents));
+      }
+      if (sec.entries.length === 0) line('', 'No activity in this period.', '', '', true);
+      doc.moveTo(c.amt.x, y - 2).lineTo(PAGE_R, y - 2).strokeColor(RULE).lineWidth(0.5).stroke();
+      y += 3;
+      doc.font(B).fontSize(9).fillColor(INK)
+        .text(sec.closingBalanceCents < 0 ? `${sec.name}: in credit` : `${sec.name}: balance`, c.desc.x, y, { width: c.desc.w + c.amt.w, align: 'right' });
+      doc.text(plain(Math.abs(sec.closingBalanceCents)), c.bal.x, y, { width: c.bal.w, align: 'right' });
+      y = doc.y + 8;
+    });
+  } else {
+    for (const e of statement.entries) {
+      line(dmy(e.date), words(e), plain(e.amountCents), plain(e.runningBalanceCents));
+    }
+    if (statement.entries.length === 0) line('', 'No activity in this period.', '', '', true);
   }
-  if (statement.entries.length === 0) line('', 'No activity in this period.', '', '', true);
   doc.moveTo(PAGE_L, y + 2).lineTo(PAGE_R, y + 2).strokeColor(RULE).lineWidth(0.7).stroke();
   y += 14;
 
@@ -836,11 +930,15 @@ export async function renderStatementPdf(
   const pdf = await finished;
 
   const period = statement.to ? `-${String(statement.to).slice(0, 10)}` : '';
+  const where = onePlace && statement.placeName ? `-${statement.placeName}` : '';
   return {
-    filename: `Statement-${customer.name.replace(/[^A-Za-z0-9]+/g, '-')}${period}.pdf`,
+    filename: `Statement-${`${customer.name}${where}`.replace(/[^A-Za-z0-9]+/g, '-')}${period}.pdf`,
     pdf,
     customerName: customer.name,
-    customerEmail: customer.email,
+    // A location's own copy goes to its own address when it has one.
+    customerEmail: (onePlace && statement.placeEmail) || customer.email,
+    placeName: onePlace ? statement.placeName : null,
+    placeBalanceCents: onePlace ? closing : null,
   };
 }
 
@@ -1064,13 +1162,16 @@ export async function emailStatement(
           sendTo?: string | null; note?: string | null;
           subject?: string | null; heading?: string | null;
           category?: 'statements' | 'reminders' | null;
-          compose?: Compose | null } = {},
+          compose?: Compose | null;
+          /** One location's own copy (statements by location, 7 Dec 2026). */
+          place?: string | null } = {},
 ): Promise<{ sentTo: string; customerName: string }> {
   requireRole(actor, 'admin', 'user');
   if (!mailConfigured()) throw new RuleViolation(NOT_SET_UP);
 
   const doc = await renderStatementPdf(db, customerId,
-    { from: opts.from, to: opts.to, filter: opts.filter, status: opts.status ?? null });
+    { from: opts.from, to: opts.to, filter: opts.filter, status: opts.status ?? null, place: opts.place ?? null });
+  const placeName = doc.placeName ?? null;
   const reminder = opts.category === 'reminders';
   const out = await addressing(db, actor, {
     compose: opts.compose, override: opts.sendTo, onFile: doc.customerEmail, who: doc.customerName,
@@ -1080,26 +1181,37 @@ export async function emailStatement(
       : filledWording(db, 'statement', [customerId], { from: opts.from, to: opts.to })),
   });
   const to = out.to.join(', ');
-  const owed = await db.one<{ balance_cents: number; overdue_cents: number }>(
+  let owed = await db.one<{ balance_cents: number; overdue_cents: number }>(
     `SELECT COALESCE((SELECT balance_cents FROM customer_balances WHERE customer_id = $1), 0)::bigint AS balance_cents,
             COALESCE((SELECT SUM(balance_cents) FROM invoice_ledger
                       WHERE customer_id = $1 AND NOT is_credit_note AND status <> 'Cancelled'
                         AND balance_cents > 0 AND due_date < business_today()), 0)::bigint AS overdue_cents`,
     [customerId],
   );
+  // A location's own copy: what that location owes, and its overdue (7 Dec 2026).
+  if (placeName && opts.place) {
+    const all = await getStatement(db, customerId, { place: opts.place });
+    const { placeOf } = await accountPlaces(db, customerId);
+    const here = [...placeOf.entries()].filter(([, k]) => k === opts.place).map(([id]) => id);
+    const over = await db.one<{ c: number }>(
+      `SELECT COALESCE(SUM(balance_cents), 0)::bigint AS c FROM invoice_ledger
+        WHERE invoice_id = ANY($1::uuid[]) AND NOT is_credit_note AND status <> 'Cancelled'
+          AND balance_cents > 0 AND due_date < business_today()`, [here]);
+    owed = { balance_cents: all.closingBalanceCents, overdue_cents: num(over.c) };
+  }
   // A reminder keeps its own words (the reminders screen writes them);
   // everything else says what the send screen or Settings says.
   const ownWords = !reminder || out.fromScreen;
   const mail = await customerEmail(db, customerId, opts.category ?? null, {
     preheader: reminder ? 'A friendly reminder about your account' : `Your statement from ${BRAND.name}`,
     heading: opts.heading ?? (reminder ? 'A friendly payment reminder' : 'Your statement of account'),
-    subheading: doc.customerName,
+    subheading: placeName ? `${doc.customerName}, ${placeName}` : doc.customerName,
     greeting: ownWords ? undefined : 'Good day,',
     intro: ownWords
       ? out.message + (opts.note && !out.fromScreen ? `\n\n${opts.note}` : '')
       : (opts.note ?? ''),
     facts: [
-      [num(owed.balance_cents) < 0 ? 'In credit' : 'Balance on account', cash(Math.abs(num(owed.balance_cents)))],
+      [num(owed.balance_cents) < 0 ? 'In credit' : placeName ? `Balance for ${placeName}` : 'Balance on account', cash(Math.abs(num(owed.balance_cents)))],
       ['Past due', cash(num(owed.overdue_cents))],
     ],
     button: { label: 'See my account', url: `${siteUrl()}/#/portal/account` },
@@ -1117,10 +1229,10 @@ export async function emailStatement(
     const a = auditAddresses(out);
     delete a.emailedTo;
     await audit(t, actor, 'update', 'Customer', customerId, doc.customerName, {
-      statementEmailedTo: to, ...a,
+      statementEmailedTo: to, ...(placeName ? { location: placeName } : {}), ...a,
     });
   });
-  return { sentTo: to, customerName: doc.customerName };
+  return { sentTo: to, customerName: placeName ? `${doc.customerName}, ${placeName}` : doc.customerName };
 }
 
 /**

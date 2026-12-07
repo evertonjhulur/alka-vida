@@ -18,6 +18,7 @@ import { audit, businessToday, nextNumber, requireRole, num, termsDays } from '.
 import type { Cents, InvoiceStatus } from '@alka/shared';
 import { computeTotals, computeLineTotal, RuleViolation, GCT_RATE } from '@alka/shared';
 import { autoApplyLinked, creditAppliedTo, unusedCredit } from './creditapply.ts';
+import { invoiceShipTo } from './deliverto.ts';
 
 export interface InvoiceLineInput {
   productId: string;
@@ -759,9 +760,12 @@ export async function getInvoiceDetail(db: Db, invoiceId: string) {
        FROM credit_applications a JOIN invoices inv ON inv.id = a.invoice_id
        WHERE a.credit_note_id = $1 AND inv.lifecycle <> 'Cancelled' ORDER BY a.created_at`, [invoiceId])
     : [];
+  // Where its deliveries went (7 Dec 2026): the order's own address, not
+  // always the main one. Empty when nothing on it was delivered.
+  const shipTo = ledger.isCreditNote ? [] : await invoiceShipTo(db, invoiceId);
   return {
     ...header, ...ledger, lines, payments, customer, orders,
     delivery, creditNotes, history, onAccountCents: Number(onAccount.cents),
-    creditApplied, creditUnused, appliedFrom,
+    creditApplied, creditUnused, appliedFrom, shipTo,
   };
 }

@@ -56,6 +56,7 @@ function refFromQuery(q: URLSearchParams): SendRef {
     kind: (q.get('kind') ?? '') as SendKind,
     ids: (q.get('ids') ?? '').split(',').filter(Boolean),
     from: q.get('from'), to: q.get('to'), filter: q.get('filter'), status: q.get('status'),
+    place: q.get('place'),
   };
 }
 

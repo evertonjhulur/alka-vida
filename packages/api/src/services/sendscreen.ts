@@ -46,6 +46,8 @@ export interface SendRef {
   to?: string | null;
   filter?: string | null;
   status?: string | null;
+  /** A statement for one location only (7 Dec 2026). */
+  place?: string | null;
 }
 
 export interface Draft {
@@ -95,6 +97,8 @@ export function cleanRef(raw: Partial<SendRef> & { ids?: unknown }): SendRef {
   return {
     kind, ids, from: day(raw.from), to: day(raw.to), filter,
     status: typeof raw.status === 'string' && raw.status ? raw.status : null,
+    place: typeof raw.place === 'string' && (UUID.test(raw.place) || ['main', 'several', 'account'].includes(raw.place))
+      ? raw.place : null,
   };
 }
 
@@ -141,11 +145,13 @@ export async function draftEmail(db: Db, actor: Actor, ref: SendRef): Promise<Dr
       const c = await customerOf(db, `SELECT id, name, email FROM customers WHERE id = $1`, ref.ids[0]);
       const doc = await renderStatementPdf(db, ref.ids[0], {
         from: ref.from, to: ref.to, filter: (ref.filter ?? undefined) as StatementFilter | undefined,
-        status: ref.status ? asStatementStatuses(ref.status) : null,
+        status: ref.status ? asStatementStatuses(ref.status) : null, place: ref.place ?? null,
       });
-      docLabel = 'Statement of account';
+      docLabel = doc.placeName ? `Statement of account, ${doc.placeName}` : 'Statement of account';
+      if (doc.placeName) note = `Only ${doc.placeName}'s invoices and payments are on this copy.`;
       attachments = [{ filename: doc.filename, bytes: doc.pdf.length }];
-      recipient = { ...c, type: 'customer' };
+      // A location's own copy goes to its own email when it has one.
+      recipient = { ...c, email: doc.customerEmail, type: 'customer' };
       break;
     }
     case 'quote': {
@@ -234,7 +240,7 @@ export async function sendEmail(
     case 'statement': {
       const r = await emailStatement(db, actor, ref.ids[0], {
         from: ref.from, to: ref.to, filter: (ref.filter ?? undefined) as StatementFilter | undefined,
-        status: ref.status ? asStatementStatuses(ref.status) : null, compose,
+        status: ref.status ? asStatementStatuses(ref.status) : null, compose, place: ref.place ?? null,
       });
       return { sentTo: r.sentTo, label: `Statement for ${r.customerName}` };
     }
@@ -265,7 +271,7 @@ export async function previewPdf(db: Db, actor: Actor, ref: SendRef): Promise<{ 
     case 'invoices': return renderInvoicesPdf(db, ref.ids);
     case 'statement': return renderStatementPdf(db, ref.ids[0], {
       from: ref.from, to: ref.to, filter: (ref.filter ?? undefined) as StatementFilter | undefined,
-      status: ref.status ? asStatementStatuses(ref.status) : null,
+      status: ref.status ? asStatementStatuses(ref.status) : null, place: ref.place ?? null,
     });
     case 'quote': return renderQuotePdf(db, ref.ids[0]);
     case 'receipt': return renderReceiptPdf(db, ref.ids);

@@ -20,12 +20,23 @@ interface BottleAccount {
   sold?: number;
 }
 
+interface Section {
+  key: string; name: string; address: string | null;
+  openingBalanceCents: number; closingBalanceCents: number; entries: Entry[];
+}
+interface PlaceRef { key: string; name: string; address: string | null; email: string | null }
+
 interface StatementData {
   customerId: string;
   customerName: string;
   openingBalanceCents: number;
   closingBalanceCents: number;
   entries: Entry[];
+  /** Statements by location (7 Dec 2026). */
+  byLocation?: boolean;
+  placeName?: string | null;
+  sections?: Section[] | null;
+  places?: PlaceRef[];
 }
 
 interface Customer { id: string; name: string }
@@ -40,6 +51,27 @@ const FILTERS = ['All', 'Invoices', 'Payments'] as const;
  */
 const STATES = ['', 'Open', 'Paid', 'Partially paid', 'Overdue'] as const;
 
+/** One line of the statement. */
+function EntryRow({ e }: { e: Entry }) {
+  return (
+    <tr>
+      <td>{when(e.date)}</td>
+      <td>
+        <span className={`chip ${
+          e.type === 'Invoice' ? 'neutral'
+          : e.type === 'Payment' ? 'ok'
+          : e.type === 'Reversal' ? 'bad' : 'info'}`}>
+          {e.type}
+        </span>
+      </td>
+      <td>{e.description}</td>
+      <td className="small muted">{e.reference}</td>
+      <td className="num">{money(e.amountCents)}</td>
+      <td className="num">{money(e.runningBalanceCents)}</td>
+    </tr>
+  );
+}
+
 export function StatementView(
   { customerId, showPicker }: { customerId?: string; showPicker?: boolean },
 ) {
@@ -49,6 +81,9 @@ export function StatementView(
   const [to, setTo] = useState('');
   const [filter, setFilter] = useState<(typeof FILTERS)[number]>('All');
   const [state, setState] = useState<string[]>([]);
+  /** '' = the whole account; else one location (statements by location, 7 Dec 2026). */
+  const [place, setPlace] = useState('');
+  const [places, setPlaces] = useState<PlaceRef[]>([]);
   const [data, setData] = useState<StatementData | null>(null);
   const [bottles, setBottles] = useState<BottleAccount | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -70,8 +105,13 @@ export function StatementView(
     if (from) q.set('from', from);
     if (to) q.set('to', to);
     if (state.length) q.set('status', state.join(','));
+    if (place) q.set('place', place);
     api.get<StatementData>(`/api/customers/${selected}/statement?${q}`)
-      .then((d) => { setData(d); setError(null); })
+      .then((d) => {
+        setData(d); setError(null);
+        if (d.byLocation && d.places?.length) setPlaces(d.places.filter((x) => x.key !== 'several' && x.key !== 'account'));
+        else if (!place) setPlaces([]);
+      })
       .catch((e) => setError(e.message));
 
     // The bottles they are holding, over the same window. Not fatal if it
@@ -81,7 +121,10 @@ export function StatementView(
     if (to) bq.set('to', to);
     api.get<BottleAccount>(`/api/customers/${selected}/bottles?${bq}`)
       .then(setBottles).catch(() => setBottles(null));
-  }, [selected, from, to, filter, state]);
+  }, [selected, from, to, filter, state, place]);
+
+  // Another customer: back to the whole account.
+  useEffect(() => { setPlace(''); setPlaces([]); }, [selected]);
 
   /**
    * The statement as a document, built on the server.
@@ -97,6 +140,7 @@ export function StatementView(
     if (to) params.set('to', to);
     if (filter !== 'All') params.set('filter', filter);
     if (state.length) params.set('status', state.join(','));
+    if (place) params.set('place', place);
     openPdf(`/api/customers/${selected}/statement.pdf?${params.toString()}`)
       .catch((e) => setError(e instanceof Error ? e.message : 'Could not open the statement'));
   }
@@ -104,21 +148,25 @@ export function StatementView(
   function exportCsv() {
     if (!data) return;
     // Plain data for accountant reconciliation.
-    const rows = [
-      ['Date', 'Type', 'Description', 'Reference', 'Amount', 'Running balance'],
-      ...data.entries.map((e) => [
-        e.date, e.type, e.description, e.reference,
-        (e.amountCents / 100).toFixed(2),
-        (e.runningBalanceCents / 100).toFixed(2),
-      ]),
+    const row = (e: Entry, where?: string) => [
+      ...(where !== undefined ? [where] : []),
+      e.date, e.type, e.description, e.reference,
+      (e.amountCents / 100).toFixed(2),
+      (e.runningBalanceCents / 100).toFixed(2),
     ];
+    // Kept by location: a Location column, each location's own running balance.
+    const rows = data.sections?.length
+      ? [['Location', 'Date', 'Type', 'Description', 'Reference', 'Amount', 'Running balance'],
+         ...data.sections.flatMap((sec) => sec.entries.map((e) => row(e, sec.name)))]
+      : [['Date', 'Type', 'Description', 'Reference', 'Amount', 'Running balance'],
+         ...data.entries.map((e) => row(e))];
     const csv = rows
       .map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(','))
       .join('\n');
     const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
     const a = document.createElement('a');
     a.href = url;
-    a.download = `statement-${data.customerName.replace(/\W+/g, '-')}${state.length ? `-${state.join('-').replace(/\W+/g, '-')}` : ''}.csv`;
+    a.download = `statement-${`${data.customerName}${data.placeName ? `-${data.placeName}` : ''}`.replace(/\W+/g, '-')}${state.length ? `-${state.join('-').replace(/\W+/g, '-')}` : ''}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   }
@@ -154,6 +202,15 @@ export function StatementView(
           </div>
           <MultiStatusSelect id="state" label="Invoices" value={state} onChange={setState}
                              options={STATES.map((s) => [s, s || 'Any state'] as const)} />
+          {places.length > 0 && (
+            <div className="field">
+              <label htmlFor="place">Location</label>
+              <select id="place" value={place} onChange={(e) => setPlace(e.target.value)}>
+                <option value="">All locations</option>
+                {places.map((p) => <option key={p.key} value={p.key}>{p.name}</option>)}
+              </select>
+            </div>
+          )}
           <div className="field">
             <button className="secondary" disabled={!data} onClick={exportCsv}>
               Export to Excel
@@ -185,8 +242,30 @@ export function StatementView(
         <div className="panel">
           <h2 style={{ marginTop: 0 }}>
             {data.customerName}
+            {data.placeName && <>, {data.placeName}</>}
             {state.length > 0 && <span className="chip info" style={{ marginLeft: 8, verticalAlign: 'middle' }}>{state.join(' or ')} invoices only</span>}
           </h2>
+          {data.sections && data.sections.length > 0 && (
+            <div className="table-scroll st-loc-summary">
+              <table>
+                <thead><tr><th>Location</th><th className="num">Balance</th></tr></thead>
+                <tbody>
+                  {data.sections.map((sec) => (
+                    <tr key={sec.key}>
+                      <td>
+                        <button type="button" className="as-link" disabled={sec.key === 'several' || sec.key === 'account'}
+                                title={sec.key === 'several' || sec.key === 'account' ? undefined : `Only ${sec.name}`}
+                                onClick={() => setPlace(sec.key)}>{sec.name}</button>
+                        {sec.address && <div className="muted small">{sec.address}</div>}
+                      </td>
+                      <td className="num">{sec.closingBalanceCents < 0
+                        ? `${money(-sec.closingBalanceCents)} in credit` : money(sec.closingBalanceCents)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
           {/*
             * A statement stays a TABLE on a phone, unlike the order and
             * invoice lists. It is a running ledger - the balance column only
@@ -195,6 +274,30 @@ export function StatementView(
             * scrolls sideways inside its own box instead, which keeps the
             * rest of the page still.
             */}
+          {data.sections && data.sections.length > 0 ? data.sections.map((sec) => (
+            <div key={sec.key}>
+              <div className="st-section-head">
+                <h3>{sec.name}{sec.address && <span className="muted small" style={{ fontWeight: 400 }}> · {sec.address}</span>}</h3>
+                <span className="small">{sec.closingBalanceCents < 0 ? 'In credit' : 'Balance'}{' '}
+                  <strong>{money(Math.abs(sec.closingBalanceCents))}</strong></span>
+              </div>
+              <div className="table-scroll">
+                <table>
+                  <thead>
+                    <tr><th>Date</th><th>Type</th><th>Description</th><th>Reference</th>
+                      <th className="num">Amount</th><th className="num">Balance</th></tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td colSpan={5} className="muted">Opening balance</td>
+                      <td className="num muted">{money(sec.openingBalanceCents)}</td>
+                    </tr>
+                    {sec.entries.map((e, i) => <EntryRow key={i} e={e} />)}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )) : (<>
           <div className="table-scroll">
           <table>
             <thead>
@@ -212,27 +315,12 @@ export function StatementView(
                 <td colSpan={5} className="muted">Opening balance</td>
                 <td className="num muted">{money(data.openingBalanceCents)}</td>
               </tr>
-              {entries.map((e, i) => (
-                <tr key={i}>
-                  <td>{when(e.date)}</td>
-                  <td>
-                    <span className={`chip ${
-                      e.type === 'Invoice' ? 'neutral'
-                      : e.type === 'Payment' ? 'ok'
-                      : e.type === 'Reversal' ? 'bad' : 'info'}`}>
-                      {e.type}
-                    </span>
-                  </td>
-                  <td>{e.description}</td>
-                  <td className="small muted">{e.reference}</td>
-                  <td className="num">{money(e.amountCents)}</td>
-                  <td className="num">{money(e.runningBalanceCents)}</td>
-                </tr>
-              ))}
+              {entries.map((e, i) => <EntryRow key={i} e={e} />)}
             </tbody>
           </table>
           </div>
           {data.entries.length === 0 && <p className="muted">No entries in this period.</p>}
+          </>)}
 
           {/* A returnable bottle is an asset out on loan. Shown only for a
               customer who has ever had one - a case buyer should not read a
@@ -268,7 +356,7 @@ export function StatementView(
             {/* Paid more than invoiced is IN CREDIT. "Balance due -$275" is a
                 sentence nobody should have to decode, and the printed
                 statement says it the same way. */}
-            <span>{data.closingBalanceCents < 0 ? 'In credit' : state.length ? `Balance on ${state.join(' or ').toLowerCase()} invoices` : 'Balance due'}</span>
+            <span>{data.closingBalanceCents < 0 ? 'In credit' : state.length ? `Balance on ${state.join(' or ').toLowerCase()} invoices` : data.placeName ? `Balance due, ${data.placeName}` : 'Balance due'}</span>
             <span>{money(Math.abs(data.closingBalanceCents))}</span>
           </div>
         </div>

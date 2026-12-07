@@ -44,6 +44,8 @@ export interface CustomerFormValues {
   priceTierId: string; paymentTerms: string; invoiceCycle: string;
   gctExempt: boolean; gctExemptRef: string;
   autoStatements: boolean; autoReminders: boolean;
+  /** Statements by location (7 Dec 2026). */
+  statementsByLocation: boolean;
   notes: string;
   deliveryInstructions: string; whatsapp: string;
   orderEmails: boolean; offers: boolean;
@@ -57,7 +59,7 @@ export const BLANK_CUSTOMER: CustomerFormValues = {
   addressLine1: '', addressLine2: '', city: '', parish: '', addressLabel: '', deliveryAddress: '',
   deliveryZone: '', deliveryDays: [], routeSequence: '0',
   priceTierId: '', paymentTerms: '', invoiceCycle: 'PerDelivery',
-  gctExempt: false, gctExemptRef: '', autoStatements: true, autoReminders: true, notes: '',
+  gctExempt: false, gctExemptRef: '', autoStatements: true, autoReminders: true, statementsByLocation: false, notes: '',
   deliveryInstructions: '', whatsapp: '', orderEmails: true, offers: true,
   cancelEmails: true, serviceEmails: true, isWalkIn: false,
 };
@@ -68,7 +70,10 @@ export function customerToForm(c: Record<string, unknown>): CustomerFormValues {
   const hasParts = !!(c.address_line1 || c.city || c.parish);
   return {
     accountType: (c.account_type as 'Corporate' | 'Individual') ?? 'Corporate',
-    name: s('name'), contactPerson: s('contact_person'), phone: s('phone'), email: s('email'),
+    // "No Email" or similar typed in the upload is not an address: it opens
+    // blank, so the rest of the record can be saved (4 Dec 2026).
+    name: s('name'), contactPerson: s('contact_person'), phone: s('phone'),
+    email: s('email').includes('@') ? s('email') : '',
     ccEmails: s('cc_emails'),
     // Before addresses came in parts the whole thing sat in one line; it
     // opens in line 1 so nothing is lost.
@@ -84,6 +89,7 @@ export function customerToForm(c: Record<string, unknown>): CustomerFormValues {
     invoiceCycle: (c.invoice_cycle as string) || 'PerDelivery',
     gctExempt: !!c.gct_exempt, gctExemptRef: s('gct_exempt_ref'),
     autoStatements: c.auto_statements !== false, autoReminders: c.auto_reminders !== false,
+    statementsByLocation: !!c.statements_by_location,
     notes: s('notes'),
     deliveryInstructions: s('delivery_instructions'), whatsapp: s('whatsapp'),
     orderEmails: c.order_emails !== false, offers: !c.marketing_opt_out,
@@ -113,6 +119,7 @@ export function formToPayload(f: CustomerFormValues) {
     invoiceCycle: f.invoiceCycle,
     gctExempt: f.gctExempt, gctExemptRef: f.gctExempt ? (f.gctExemptRef || null) : null,
     autoStatements: f.autoStatements, autoReminders: f.autoReminders,
+    statementsByLocation: f.statementsByLocation,
     notes: f.notes || null,
     deliveryInstructions: f.deliveryInstructions || null,
     whatsapp: f.whatsapp || null,
@@ -234,9 +241,16 @@ export default function CustomerForm({
                 <input id="cf-phone" required value={f.phone} onChange={(e) => set('phone', e.target.value)} />
               </div>
               <div className="field grow">
-                <label htmlFor="cf-email">Email *</label>
-                <input id="cf-email" type="email" required value={f.email}
+                {/* Optional for now (4 Dec 2026): some customers have no email. */}
+                <label htmlFor="cf-email">Email</label>
+                <input id="cf-email" type="email" value={f.email}
+                       placeholder={isNew ? 'Leave blank if they have none' : 'None on file'}
                        onChange={(e) => set('email', e.target.value)} />
+                {!f.email.trim() && (
+                  <div className="muted small" style={{ marginTop: 4 }}>
+                    No email: no emailed invoices, statements or reminders, and no website access. Send things by WhatsApp or print them.
+                  </div>
+                )}
               </div>
               <div className="field">
                 <label htmlFor="cf-wa">WhatsApp (if not the phone)</label>
@@ -405,6 +419,17 @@ export default function CustomerForm({
               <input type="checkbox" checked={f.isWalkIn} onChange={(e) => set('isWalkIn', e.target.checked)} />
               Walk-in: pays in full at the counter (no part payment, no account)
             </label>
+            {/* Statements by location (7 Dec 2026): a company with several addresses, like Broken Plate. */}
+            <label className="check" style={{ marginTop: 8 }}>
+              <input type="checkbox" checked={f.statementsByLocation}
+                     onChange={(e) => set('statementsByLocation', e.target.checked)} />
+              Statements by location
+            </label>
+            <div className="muted small" style={{ marginTop: 2, marginLeft: 26 }}>
+              Their statement shows what each address owes, with each address's invoices and payments under its own
+              heading. Each address can also get a statement of its own, and weekly or monthly invoices are raised
+              one per address.
+            </div>
           </fieldset>
           </>)}
 
