@@ -23,6 +23,7 @@ import * as delivery from './services/delivery.ts';
 import * as roundsheet from './services/roundsheet.ts';
 import * as endofday from './services/endofday.ts';
 import * as undoDelivery from './services/undodelivery.ts';
+import * as makeComp from './services/makecomplimentary.ts';
 import * as routing from './services/routing.ts';
 import * as rounds from './services/rounds.ts';
 import * as straycents from './services/straycents.ts';
@@ -1219,6 +1220,13 @@ export async function buildServer(db: Db) {
     async (req) => undoDelivery.undoDelivery(db, actorOf(req), (req.params as { id: string }).id, { dryRun: true }));
   app.post('/api/orders/:id/undo-delivery', { preHandler: allow('admin') },
     async (req) => undoDelivery.undoDelivery(db, actorOf(req), (req.params as { id: string }).id,
+      { reason: (req.body as { reason?: string })?.reason }));
+
+  // Make a fully discounted order complimentary (7 Dec 2026): GET explains, POST does it.
+  app.get('/api/orders/:id/make-complimentary', { preHandler: allow('admin') },
+    async (req) => makeComp.makeComplimentary(db, actorOf(req), (req.params as { id: string }).id, { dryRun: true }));
+  app.post('/api/orders/:id/make-complimentary', { preHandler: allow('admin') },
+    async (req) => makeComp.makeComplimentary(db, actorOf(req), (req.params as { id: string }).id,
       { reason: (req.body as { reason?: string })?.reason }));
 
   app.post('/api/orders/:id/cancel', { preHandler: allow('admin', 'user') },

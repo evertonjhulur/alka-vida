@@ -316,6 +316,192 @@ async function billTo(db: Db, customerId: string) {
   return { ...customer, address, attention: billing?.contact_person ?? customer.contact_person };
 }
 
+/** One delivered order on an invoice that covers several (7 Dec 2026). */
+interface OrderGroup {
+  orderId: string | null;
+  reference: string | null;
+  date: string;
+  lines: Array<Record<string, unknown>>;
+}
+
+/**
+ * An invoice's lines gathered by the order (and day) they were delivered
+ * under, in date then order-number order. Lines with no order of their own
+ * (a jug sale added to the week, say) each stand alone.
+ */
+export function byOrderGroups(lines: Array<Record<string, unknown>>, fallbackDate: string): OrderGroup[] {
+  const groups = new Map<string, OrderGroup>();
+  lines.forEach((l, i) => {
+    const iso = (d: unknown) => (d instanceof Date ? d.toISOString().slice(0, 10) : String(d ?? '').slice(0, 10));
+    const date = iso(l.delivered_on ?? fallbackDate);
+    const orderId = l.order_id ? String(l.order_id) : null;
+    const reference = l.reference ? String(l.reference) : null;
+    const key = orderId || reference ? `${orderId ?? reference}|${date}` : `line-${i}`;
+    const g = groups.get(key);
+    if (g) g.lines.push(l);
+    else groups.set(key, { orderId, reference, date, lines: [l] });
+  });
+  // Within an order, products by name: invoice lines have no order of their
+  // own, and after an invoice is changed they came back jumbled.
+  const name = (l: Record<string, unknown>) => String(l.product_name ?? '').trim();
+  for (const g of groups.values()) g.lines.sort((x, y) => name(x).localeCompare(name(y)));
+  return [...groups.values()].sort((a, b) =>
+    a.date.localeCompare(b.date) || String(a.reference ?? '~').localeCompare(String(b.reference ?? '~')));
+}
+
+/**
+ * Draw the "one line per order" table. Each order: its number, how it went
+ * out, how much, and its total; then each product underneath in smaller grey
+ * type as a note. Returns where the table ends.
+ */
+async function drawOrderLines(
+  doc: PDFKit.PDFDocument, db: Queryable, startY: number, groups: OrderGroup[],
+  o: {
+    describe: (l: Record<string, unknown>) => string;
+    placeOfOrder: Map<string, string>;
+    taxWord: string;
+    invoiceDiscountCents: number;
+  },
+): Promise<{ y: number; discountsOnOrders: boolean }> {
+  const ids = [...new Set(groups.map((g) => g.orderId).filter(Boolean))] as string[];
+  const orders = ids.length === 0 ? [] : await db.query<{
+    id: string; order_number: string; delivery_mode: string | null; customer_po: string | null;
+    discount_percent: number | string | null; discount_fixed_cents: number | string | null;
+  }>(
+    `SELECT id, order_number, delivery_mode, customer_po, discount_percent, discount_fixed_cents
+       FROM customer_orders WHERE id = ANY($1::uuid[])`, [ids],
+  );
+  const orderOf = new Map(orders.map((r) => [r.id, r]));
+  const subtotal = (g: OrderGroup) => g.lines.reduce((s, l) => s + num(l.line_total_cents as number), 0);
+
+  // Each order's own discount, worked out the way the weekly invoice does
+  // (cycles.ts). Shown against the order only when they add up to the
+  // invoice's discount, so a discount changed by hand never shows wrongly.
+  const discountOf = new Map<OrderGroup, number>();
+  for (const g of groups) {
+    const ord = g.orderId ? orderOf.get(g.orderId) : undefined;
+    if (!ord) continue;
+    const sub = subtotal(g);
+    const fixed = num(ord.discount_fixed_cents as number);
+    const pct = Number(ord.discount_percent ?? 0);
+    const d = fixed > 0 ? Math.min(fixed, sub) : Math.round(sub * (pct / 100));
+    if (d > 0) discountOf.set(g, d);
+  }
+  const discountsAddUp = [...discountOf.values()].reduce((s, d) => s + d, 0) === o.invoiceDiscountCents;
+  // Then each order's amount is what it costs after its discount, so the
+  // order lines add up to the subtotal printed under them.
+  const onOrders = discountsAddUp && o.invoiceDiscountCents > 0;
+  const orderAmount = (g: OrderGroup) => subtotal(g) - (onOrders ? (discountOf.get(g) ?? 0) : 0);
+
+  const col = {
+    n: { x: PAGE_L, w: 16 }, date: { x: 58, w: 60 }, ord: { x: 122, w: 66 },
+    det: { x: 192, w: 270 }, amt: { x: 470, w: 62 }, tax: { x: 536, w: 36 },
+  };
+  // The notes' own columns, inside Details.
+  const note = { label: { x: 200, w: 134 }, qty: { x: 334, w: 74 }, amt: { x: 408, w: 56 } };
+  const BAND_BG = '#F4F7FB';
+  let y = startY;
+
+  const head = () => {
+    doc.font(R).fontSize(8.5).fillColor(INK);
+    doc.text('#', col.n.x, y, { width: col.n.w });
+    doc.text('Date', col.date.x, y, { width: col.date.w });
+    doc.text('Order', col.ord.x, y, { width: col.ord.w });
+    doc.text('Details', col.det.x, y, { width: col.det.w });
+    doc.text('Amount', col.amt.x, y, { width: col.amt.w, align: 'right' });
+    doc.text('Tax', col.tax.x, y, { width: col.tax.w, align: 'right' });
+    y += 16;
+    doc.moveTo(col.date.x, y).lineTo(PAGE_R, y).strokeColor(RULE).lineWidth(0.7).stroke();
+    y += 9;
+  };
+  head();
+
+  const qtyOf = (l: Record<string, unknown>) => {
+    const cases = num(l.cases as number);
+    const loose = num(l.loose_bottles as number);
+    return { cases, loose, text: cases > 0 ? `${cases} cs${loose > 0 ? ` + ${loose}` : ''}` : String(loose) };
+  };
+  /** "Alka Vida 1.5 L (case of 12)": the name already carries the size. */
+  const noteLabel = (l: Record<string, unknown>) => {
+    const name = String(l.product_name ?? '').trim();
+    const size = String(l.product_size ?? '').trim();
+    const bpc = num(l.bottles_per_case as number);
+    if (l.is_bottle_charge || l.is_charge) return `${name} - ${o.describe(l)}`;
+    if (/^5\s*gal/i.test(size)) return `${name} (19 litres)`;
+    return bpc > 0 ? `${name} (case of ${bpc})` : name;
+  };
+
+  groups.forEach((g, i) => {
+    const ord = g.orderId ? orderOf.get(g.orderId) : undefined;
+    const number = ord?.order_number ?? g.reference ?? '-';
+    // The order's own line: how it went, how many products, how much.
+    let cases = 0; let loose = 0;
+    for (const l of g.lines) {
+      if (l.is_charge || l.is_bottle_charge) continue;
+      const q = qtyOf(l); cases += q.cases; loose += q.loose;
+    }
+    const how = ord?.delivery_mode === 'Pickup' ? 'Collected' : ord ? 'Delivered' : '';
+    const count = `${g.lines.length} ${g.lines.length === 1 ? 'item' : 'items'}`;
+    const qty = [cases > 0 ? `${cases} ${cases === 1 ? 'case' : 'cases'}` : '',
+      loose > 0 ? `${loose} ${loose === 1 ? 'bottle' : 'bottles'}` : ''].filter(Boolean).join(' + ');
+    const summary = [how, count, qty].filter(Boolean).join(' · ');
+    const extra = [ord?.customer_po ? `Your PO: ${ord.customer_po}` : '',
+      g.orderId && o.placeOfOrder.get(g.orderId) ? `To: ${o.placeOfOrder.get(g.orderId)}` : '']
+      .filter(Boolean).join(' · ');
+
+    // The notes: one per product, then the order's discount if it has one.
+    const notes = g.lines.map((l) => {
+      const q = qtyOf(l);
+      const unit = q.cases > 0 ? num(l.price_per_case_cents as number) : num(l.price_per_bottle_cents as number);
+      if (l.complimentary) {
+        // What it was worth, as the product-by-product layout shows (24 Nov 2026).
+        const each = q.cases > 0 ? num(l.value_per_case_cents as number) : num(l.value_per_bottle_cents as number);
+        const worth = each * (q.cases > 0 ? q.cases : q.loose);
+        return { label: `${noteLabel(l)}${worth ? `, value ${cash(worth)}` : ''}`, qty: `${q.text} complimentary`, amt: cash(0) };
+      }
+      return { label: noteLabel(l), qty: `${q.text} × ${cash(Math.abs(unit))}`, amt: cash(num(l.line_total_cents as number)) };
+    });
+    const disc = onOrders ? discountOf.get(g) : undefined;
+    if (disc) notes.push({ label: 'Discount', qty: '', amt: cash(-disc) });
+
+    // Heights, so an order never splits across two pages.
+    doc.font(R).fontSize(9);
+    const topH = doc.heightOfString(summary || ' ', { width: col.det.w })
+      + (extra ? doc.fontSize(8.5).heightOfString(extra, { width: col.det.w }) + 1 : 0);
+    doc.font(R).fontSize(8);
+    const noteHs = notes.map((n) => Math.max(doc.heightOfString(n.label, { width: note.label.w }), 9.5));
+    const notesH = noteHs.reduce((s, h) => s + h + 2.5, 0);
+    const h = topH + 6 + notesH + 4;
+    if (y + h > 690) { doc.addPage(); y = 50; head(); }
+
+    // The order line.
+    doc.font(R).fontSize(9).fillColor(INK);
+    doc.text(`${i + 1}.`, col.n.x, y, { width: col.n.w });
+    doc.text(dmy(g.date), col.date.x, y, { width: col.date.w });
+    doc.font(B).text(number, col.ord.x, y, { width: col.ord.w });
+    doc.font(B).text(cash(orderAmount(g)), col.amt.x, y, { width: col.amt.w, align: 'right' });
+    doc.font(R).text(o.taxWord, col.tax.x, y, { width: col.tax.w, align: 'right' });
+    doc.font(R).fillColor(INK).text(summary, col.det.x, y, { width: col.det.w });
+    let ny = doc.y;
+    if (extra) { doc.font(R).fontSize(8.5).fillColor(SOFT).text(extra, col.det.x, ny + 1, { width: col.det.w }); ny = doc.y; }
+    ny += 5;
+
+    // The notes, on a light band.
+    doc.save().rect(col.det.x, ny - 2, note.amt.x + note.amt.w + 4 - col.det.x, notesH + 3).fill(BAND_BG).restore();
+    doc.font(R).fontSize(8).fillColor(SOFT);
+    notes.forEach((n, k) => {
+      doc.text(n.label, note.label.x, ny, { width: note.label.w });
+      if (n.qty) doc.text(n.qty, note.qty.x, ny, { width: note.qty.w, align: 'right' });
+      doc.text(n.amt, note.amt.x, ny, { width: note.amt.w, align: 'right' });
+      ny += noteHs[k] + 2.5;
+    });
+
+    y = ny + 8;
+    doc.moveTo(PAGE_L, y - 4).lineTo(PAGE_R, y - 4).strokeColor(RULE).lineWidth(0.5).stroke();
+  });
+  return { y, discountsOnOrders: onOrders };
+}
+
 /**
  * Draw one invoice or credit note onto `doc`, starting on the current page.
  * Shared by the single PDF and by several invoices sent together in one
@@ -436,7 +622,6 @@ async function drawInvoice(doc: PDFKit.PDFDocument, db: Db, invoiceId: string) {
     doc.moveTo(col.date.x, y).lineTo(PAGE_R, y).strokeColor(RULE).lineWidth(0.7).stroke();
     y += 9;
   };
-  head();
 
   const describe = (l: Record<string, unknown>) => {
     const size = String(l.product_size ?? '').trim();
@@ -484,7 +669,21 @@ async function drawInvoice(doc: PDFKit.PDFDocument, db: Db, invoiceId: string) {
   if (rows.length === 0 && isCN) {
     rows.push({ date: dmy(ledger.invoiceDate), prod: 'Credit', desc: ledger.notes ?? '', qty: '', rate: '', amt: cash(Math.abs(num(ledger.subtotal_cents))) });
   }
-  rows.forEach((r, i) => {
+  // One line per delivered order (Everton, 7 Dec 2026): a weekly invoice
+  // listed every product of every order, 22 lines for Alka Lyfe's week, and
+  // customers found it confusing. When an invoice covers two or more orders,
+  // each order (each delivery of it) is one line with its total, and its
+  // products sit underneath as notes. The totals below are unchanged.
+  const groups = byOrderGroups(lines, ledger.invoiceDate);
+  const byOrder = !isCN && !opening && groups.length >= 2;
+  let discountsOnOrders = false;
+  if (byOrder) {
+    ({ y, discountsOnOrders } = await drawOrderLines(doc, db, y, groups, {
+      describe, placeOfOrder, taxWord: ledger.gct_exempt ? 'Exempt' : 'GCT',
+      invoiceDiscountCents: num(ledger.discount_amount_cents),
+    }));
+  } else head();
+  if (!byOrder) rows.forEach((r, i) => {
     doc.font(B).fontSize(9);
     const h = Math.max(
       doc.heightOfString(r.prod || ' ', { width: col.prod.w }),
@@ -530,8 +729,14 @@ async function drawInvoice(doc: PDFKit.PDFDocument, db: Db, invoiceId: string) {
     ty += 6;
   };
   const sub = num(ledger.subtotal_cents);
-  trow('Subtotal', cash(abs(sign * sub)));
-  if (num(ledger.discount_amount_cents) > 0) {
+  // Discounts already taken off each order above: the subtotal is the orders
+  // added up, with a reminder of the discount in it (7 Dec 2026).
+  if (discountsOnOrders) {
+    trow('Subtotal', cash(sub - num(ledger.discount_amount_cents)));
+    doc.font(R).fontSize(7.5).fillColor(SOFT).text(`after discounts of ${cash(num(ledger.discount_amount_cents))}`, TX + 14, ty - 9, { width: 170 });
+    ty += 4;
+  } else trow('Subtotal', cash(abs(sign * sub)));
+  if (!discountsOnOrders && num(ledger.discount_amount_cents) > 0) {
     const how = num(ledger.discount_fixed_cents) > 0 ? 'Discount' : `Discount ${num(ledger.discount_percent)}%`;
     trow(how, cash(-num(ledger.discount_amount_cents)));
   }

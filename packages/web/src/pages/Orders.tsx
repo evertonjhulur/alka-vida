@@ -85,7 +85,24 @@ interface OrderLine {
  */
 const ORDER_SHOW: ReadonlyArray<readonly [string, string]> = [['', 'Any status'], ...ORDER_STAGES];
 type When = 'any' | 'today' | 'week' | 'late' | 'range';
-type Panel = 'collect' | 'repeat' | 'offround' | 'cancel' | 'undo';
+type Panel = 'collect' | 'repeat' | 'offround' | 'cancel' | 'undo' | 'comp';
+
+/** Reasons offered, as on New order's Giveaway (24 Nov 2026). */
+const MAKE_COMP_REASONS = ['Samples & promotion', 'Event/sponsorship', 'Donation', 'Goodwill'] as const;
+
+/** What making a fully discounted order complimentary will do (7 Dec 2026). */
+interface MakeCompPlan {
+  orderNumber: string; customerName: string; valueCents: number;
+  lines: Array<{ product: string; quantity: string; valueCents: number }>;
+  invoices: Array<{ id: string; number: string; totalCents: number; discountBeforeCents: number; discountAfterCents: number }>;
+  notInvoicedYet: boolean;
+}
+
+/** Discounted in full, decided: an administrator can make it complimentary instead. */
+const discountedInFull = (o: { grand_total_cents: number; discount_percent: number;
+  discount_fixed_cents?: number; discount_status?: string }) =>
+  Number(o.grand_total_cents) === 0 && o.discount_status !== 'Pending' && o.discount_status !== 'Rejected'
+  && (Number(o.discount_percent) >= 100 || Number(o.discount_fixed_cents ?? 0) > 0);
 
 /** What undoing a delivery recorded in error will do (26 Oct 2026). */
 interface UndoPlan {
@@ -204,6 +221,9 @@ export default function Orders({ customerId, onChanged }: { customerId?: string;
   const isAdmin = getSession()?.role === 'admin';
   const [undoPlan, setUndoPlan] = useState<UndoPlan | null>(null);
   const [undoWhy, setUndoWhy] = useState('');
+  const [compPlan, setCompPlan] = useState<MakeCompPlan | null>(null);
+  const [compPick, setCompPick] = useState('');
+  const [compNote, setCompNote] = useState('');
   /** Cancelling: email the customer (27 Oct 2026: not for an order entered in error). */
   const [tellCustomer, setTellCustomer] = useState(true);
   const [paidNow, setPaidNow] = useState('');
@@ -453,6 +473,15 @@ export default function Orders({ customerId, onChanged }: { customerId?: string;
     }, 'Could not undo the delivery');
   }
 
+  /** A fully discounted order made complimentary (7 Dec 2026): admin only. */
+  async function makeComp(o: Order) {
+    const reason = [compPick, compNote.trim()].filter(Boolean).join(': ');
+    await act(async () => {
+      await api.post(`/api/orders/${o.id}/make-complimentary`, { reason });
+      return `${o.order_number} is now complimentary. It shows on the Complimentary report; any invoice it is on has no discount for it, and its total is unchanged.`;
+    }, 'Could not make it complimentary');
+  }
+
   /** Off the round, still waiting: it can go on another round or be collected. */
   async function offRound(o: Order) {
     await act(async () => {
@@ -479,6 +508,11 @@ export default function Orders({ customerId, onChanged }: { customerId?: string;
     if (kind === 'undo') {
       setUndoPlan(null); setUndoWhy('');
       api.get<UndoPlan>(`/api/orders/${o.id}/undo-delivery`).then(setUndoPlan)
+        .catch((e) => { setError(e instanceof Error ? e.message : 'Could not check the order'); setOpen(null); });
+    }
+    if (kind === 'comp') {
+      setCompPlan(null); setCompPick(''); setCompNote('');
+      api.get<MakeCompPlan>(`/api/orders/${o.id}/make-complimentary`).then(setCompPlan)
         .catch((e) => { setError(e instanceof Error ? e.message : 'Could not check the order'); setOpen(null); });
     }
     if (kind === 'collect') { setPaidNow(''); setPaidHow('Cash'); setEmpties(''); }
@@ -649,6 +683,10 @@ export default function Orders({ customerId, onChanged }: { customerId?: string;
         <button role="menuitem" className="pop-item pop-button"
                 onClick={() => openPanel(o, 'repeat')}>Make it a standing order</button>
       )}
+      {isAdmin && discountedInFull(o) && (
+        <button role="menuitem" className="pop-item pop-button"
+                onClick={() => openPanel(o, 'comp')}>Make it complimentary…</button>
+      )}
       {isAdmin && (
         <>
           <div className="pop-rule" />
@@ -697,6 +735,10 @@ export default function Orders({ customerId, onChanged }: { customerId?: string;
         {o.delivery_mode !== 'Counter' && (
           <button role="menuitem" className="pop-item pop-button"
                   onClick={() => { setMenuFor(null); openSend({ kind: 'order', ids: [o.id] }); }}>Email the order confirmation…</button>
+        )}
+        {isAdmin && discountedInFull(o) && (
+          <button role="menuitem" className="pop-item pop-button"
+                  onClick={() => openPanel(o, 'comp')}>Make it complimentary…</button>
         )}
         <div className="pop-rule" />
         <button role="menuitem" className="pop-item pop-button pop-danger"
@@ -782,6 +824,41 @@ export default function Orders({ customerId, onChanged }: { customerId?: string;
             <button className="danger-soft" disabled={busy} onClick={() => offRound(o)}>
               Take it off
             </button>
+          </div>
+          <div className="field">{close}</div>
+        </>
+      );
+    } else if (open.kind === 'comp') {
+      const p = compPlan;
+      body = !p ? <p className="muted" style={{ margin: 0 }}>Checking the order…</p> : (
+        <>
+          <p className="order-panel-note" style={{ margin: 0 }}>
+            <strong>Make {p.orderNumber} for {p.customerName} complimentary.</strong> It was discounted in full;
+            it becomes complimentary water instead, worth {money(p.valueCents)}:
+          </p>
+          <ul className="small" style={{ margin: '4px 0 8px' }}>
+            {p.lines.map((l, i) => <li key={i}>{l.quantity} of {l.product} ({money(l.valueCents)})</li>)}
+            {p.invoices.map((i) => (
+              <li key={i.id}>Invoice {i.number}: shown as complimentary, discount {money(i.discountBeforeCents)} → {money(i.discountAfterCents)}.
+                Total stays {money(i.totalCents)}.</li>
+            ))}
+            {p.notInvoicedYet && <li>Not invoiced yet: it will show as complimentary when it is.</li>}
+            <li>It goes on the Complimentary report as approved by you. Stock, bottles and payments do not change.</li>
+          </ul>
+          <div className="field">
+            <label htmlFor={`comp-why-${o.id}`}>Why it was complimentary (required)</label>
+            <select id={`comp-why-${o.id}`} value={compPick} onChange={(e) => setCompPick(e.target.value)}>
+              <option value="">Choose…</option>
+              {MAKE_COMP_REASONS.map((r) => <option key={r} value={r}>{r}</option>)}
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor={`comp-note-${o.id}`}>Note (optional)</label>
+            <input id={`comp-note-${o.id}`} value={compNote} style={{ width: '100%', maxWidth: 420 }}
+                   placeholder="e.g. 5-gallon for their office" onChange={(e) => setCompNote(e.target.value)} />
+          </div>
+          <div className="field">
+            <button className="approve-soft" disabled={busy || !compPick} onClick={() => makeComp(o)}>Make it complimentary</button>
           </div>
           <div className="field">{close}</div>
         </>
