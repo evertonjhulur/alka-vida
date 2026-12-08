@@ -1938,3 +1938,12 @@ td.order-actions:has(> .act-wrap) { white-space: normal; }
 .opening-replace-dialog { width: 660px; max-height: calc(100vh - 32px); overflow-y: auto; }
 .opening-replace-dialog .or-preview { margin-top: 10px; }
 .opening-replace-dialog .or-preview table { width: 100%; font-size: 13px; }
+
+/* An invoice covering several orders, one row per order (7 Dec 2026). */
+.order-lines-bar { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 6px; }
+.order-lines .order-row td { vertical-align: top; }
+.order-lines .order-row .link-button { margin-top: 2px; padding: 0; }
+.order-lines .order-items > td { padding-top: 0; border-top: 0; }
+.order-lines .order-items table { width: 100%; background: #f4f7fb; border-radius: 4px; font-size: 13px; color: var(--muted); }
+.order-lines .order-items table td { padding: 4px 8px; border: 0; }
+.order-lines-bar .link-button, .order-lines .order-row .link-button { color: var(--brand); }

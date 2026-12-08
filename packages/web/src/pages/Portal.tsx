@@ -61,6 +61,7 @@ interface MyQuote {
 }
 
 import { gctTotal } from '../lib/gct';
+import OrderLines, { type OrderGroupsView } from '../components/OrderLines';
 const TABS = ['home', 'order', 'orders', 'repeats', 'account', 'quotes', 'profile'] as const;
 type Tab = (typeof TABS)[number];
 
@@ -861,6 +862,8 @@ export function PortalInvoice() {
   const lines = (inv.lines as Array<Record<string, unknown>>) ?? [];
   const orders = (inv.orders as Array<{ order_number: string; customer_po: string | null }>) ?? [];
   const isCN = !!inv.isCreditNote;
+  // One row per order when it covers several (7 Dec 2026), as on the PDF.
+  const grouped = (inv.orderGroups as OrderGroupsView | null | undefined) ?? null;
   const path = `/api/portal/invoices/${invoiceId}/pdf`;
   return (
     <>
@@ -888,6 +891,9 @@ export function PortalInvoice() {
           {!isCN && inv.dueDate ? ` · due ${when(String(inv.dueDate))}` : ''}
           {inv.period_from && inv.period_to ? ` · deliveries ${when(String(inv.period_from))} to ${when(String(inv.period_to))}` : ''}
         </p>
+        {grouped ? (
+          <OrderLines grouped={grouped} lines={lines} dateText={(d) => when(d)} />
+        ) : (
         <table className="paper-lines">
           <thead><tr>{lines.some((l) => l.delivered_on) && <th>Delivered</th>}<th>Item</th><th>Quantity</th><th className="num">Unit price</th><th className="num">Amount</th></tr></thead>
           <tbody>
@@ -905,9 +911,15 @@ export function PortalInvoice() {
             })}
           </tbody>
         </table>
+        )}
         <div className="paper-totals">
-          <div className="total-line"><span>Subtotal</span><span>{money(Math.abs(n('subtotal_cents')))}</span></div>
-          {n('discount_amount_cents') > 0 && <div className="total-line"><span>Discount</span><span>−{money(n('discount_amount_cents'))}</span></div>}
+          {grouped?.discountsOnOrders ? (
+            <div className="total-line"><span>Subtotal<div className="muted small">after discounts of {money(n('discount_amount_cents'))}</div></span>
+              <span>{money(n('subtotal_cents') - n('discount_amount_cents'))}</span></div>
+          ) : (
+            <div className="total-line"><span>Subtotal</span><span>{money(Math.abs(n('subtotal_cents')))}</span></div>
+          )}
+          {n('discount_amount_cents') > 0 && !grouped?.discountsOnOrders && <div className="total-line"><span>Discount</span><span>−{money(n('discount_amount_cents'))}</span></div>}
           <div className="total-line"><span>{inv.gct_exempt ? 'GCT (exempt)' : 'GCT 15%'}</span><span>{money(Math.abs(n('gct_cents')))}</span></div>
           <div className="total-line grand"><span>{isCN ? 'Credit' : 'Total'}</span><span>{money(Math.abs(n('grandTotalCents')))}</span></div>
           {!isCN && (

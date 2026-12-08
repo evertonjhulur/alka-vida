@@ -5,6 +5,7 @@ import { openSend, useSentRefresh } from '../lib/send';
 import { payMethods, useTakeCard } from '../lib/payments';
 import { money, toCents, date, day, time, statusTone } from '../lib/format';
 import Logo from '../components/Logo';
+import OrderLines, { type OrderGroupsView } from '../components/OrderLines';
 import { gctTotal } from '../lib/gct';
 import { unitCount, unitWord } from '../lib/charges';
 
@@ -93,6 +94,8 @@ interface Invoice {
   onAccountCents?: number;
   /** Where its deliveries went (7 Dec 2026): the order's own address. */
   shipTo?: ShipPlace[];
+  /** One row per order when it covers several (7 Dec 2026); null otherwise. */
+  orderGroups?: OrderGroupsView | null;
   /** Credit notes applied to this invoice, the customer's unused credit, and
    *  (on a credit note) the invoices it was applied to. 4 Nov 2026. */
   creditApplied?: Array<{ id: string; credit_note_id: string; invoice_number: string; amount_cents: string; created_at: string }>;
@@ -812,6 +815,10 @@ export default function InvoiceDetail({ session }: { session: Session }) {
               )}
             </div>
           </div>
+          {i.orderGroups ? (
+            <OrderLines grouped={i.orderGroups} lines={i.lines as never} dateText={day}
+                        placeOf={(id) => placeOfOrder.get(id)} />
+          ) : (
           <div className="table-scroll">
             <table className="paper-lines">
               <thead>
@@ -851,9 +858,16 @@ export default function InvoiceDetail({ session }: { session: Session }) {
               </tbody>
             </table>
           </div>
+          )}
           <div className="paper-totals">
-            <div className="total-line"><span>Subtotal</span><span>{money(Number(i.subtotal_cents))}</span></div>
-            {Number(i.discount_amount_cents) > 0 && (
+            {i.orderGroups?.discountsOnOrders ? (
+              // Discounts already taken off each order above, as on the PDF.
+              <div className="total-line"><span>Subtotal<div className="muted small">after discounts of {money(Number(i.discount_amount_cents))}</div></span>
+                <span>{money(Number(i.subtotal_cents) - Number(i.discount_amount_cents))}</span></div>
+            ) : (
+              <div className="total-line"><span>Subtotal</span><span>{money(Number(i.subtotal_cents))}</span></div>
+            )}
+            {Number(i.discount_amount_cents) > 0 && !i.orderGroups?.discountsOnOrders && (
               <div className="total-line"><span>Discount{Number(i.discount_fixed_cents) > 0 ? '' : ` ${Number(i.discount_percent)}%`}</span><span>−{money(Number(i.discount_amount_cents))}</span></div>
             )}
             {!i.is_opening_balance && (

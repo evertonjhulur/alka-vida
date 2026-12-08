@@ -12,6 +12,7 @@
  *     getInvoiceLedger below - there is no second derivation anywhere.
  */
 
+import { invoiceOrderGroups } from './invoicegroups.ts';
 import type { Db, Queryable } from '../db/index.ts';
 import type { Actor } from './core.ts';
 import { audit, businessToday, nextNumber, requireRole, num, termsDays } from './core.ts';
@@ -763,9 +764,21 @@ export async function getInvoiceDetail(db: Db, invoiceId: string) {
   // Where its deliveries went (7 Dec 2026): the order's own address, not
   // always the main one. Empty when nothing on it was delivered.
   const shipTo = ledger.isCreditNote ? [] : await invoiceShipTo(db, invoiceId);
+  // One line per order when it covers several (7 Dec 2026): the same
+  // grouping the PDF prints, so the page and the PDF never disagree.
+  const grouped = await invoiceOrderGroups(db, {
+    lines: lines as Array<Record<string, unknown>>, invoiceDate: ledger.invoiceDate,
+    discountCents: num((header as { discount_amount_cents?: number }).discount_amount_cents),
+    isCreditNote: ledger.isCreditNote,
+    isOpeningBalance: !!(header as { is_opening_balance?: boolean }).is_opening_balance,
+  });
+  const orderGroups = grouped ? {
+    discountsOnOrders: grouped.discountsOnOrders,
+    groups: grouped.groups.map(({ lines: _lines, ...g }) => g),
+  } : null;
   return {
     ...header, ...ledger, lines, payments, customer, orders,
     delivery, creditNotes, history, onAccountCents: Number(onAccount.cents),
-    creditApplied, creditUnused, appliedFrom, shipTo,
+    creditApplied, creditUnused, appliedFrom, shipTo, orderGroups,
   };
 }

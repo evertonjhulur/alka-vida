@@ -9,7 +9,8 @@ import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { setupFixture, type Fixture } from './helpers.ts';
 import { createInvoice, getInvoiceLedger } from '../src/services/invoices.ts';
-import { byOrderGroups, renderInvoicePdf } from '../src/services/documents.ts';
+import { renderInvoicePdf } from '../src/services/documents.ts';
+import { byOrderGroups } from '../src/services/invoicegroups.ts';
 
 let f: Fixture;
 before(async () => { f = await setupFixture(); });
