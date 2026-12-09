@@ -90,14 +90,7 @@ export async function deliversFromTruck(t: Queryable, sheetId: string): Promise<
   return !!l && !l.returned_at;
 }
 
-/**
- * Per product, what this round's orders still have to take out: each
- * undelivered stop's lines, less anything an earlier part delivery of the
- * same order handed over.
- */
-async function orderedOnRound(t: Queryable, sheetId: string) {
-  return t.query<{ product_id: string; bottles: number }>(
-    `SELECT oli.product_id,
+const ORDERED_SQL = `SELECT oli.product_id,
             SUM(GREATEST(oli.total_bottles - COALESCE(d.bottles, 0), 0))::int AS bottles
      FROM delivery_stops st
      JOIN order_line_items oli ON oli.order_id = st.order_id
@@ -110,9 +103,39 @@ async function orderedOnRound(t: Queryable, sheetId: string) {
      ) d ON d.order_line_id = oli.id
      WHERE st.delivery_sheet_id = $1 AND st.stop_outcome = 'Pending' AND st.order_id IS NOT NULL
        AND NOT (p.is_bottle_charge OR p.is_charge)
-     GROUP BY oli.product_id`,
+     GROUP BY oli.product_id`;
+
+/**
+ * Per product, what this round's orders still have to take out: each
+ * undelivered stop's lines, less anything an earlier part delivery of the
+ * same order handed over.
+ */
+async function orderedOnRound(t: Queryable, sheetId: string) {
+  return t.query<{ product_id: string; bottles: number }>(
+    ORDERED_SQL,
     [sheetId],
   );
+}
+
+/**
+ * What the round's orders need, per product, before the truck is loaded
+ * (8 Dec 2026: "how do I see the number of bottles on a route without it
+ * being loaded yet?"). The same sum the loading panel starts from, shown on
+ * the round page and printed on the delivery sheet until a loading is logged.
+ * Charges and the bottle charge are left out, as they are from the loading.
+ */
+export async function orderedOnRoundSummary(t: Queryable, sheetId: string) {
+  const rows = await t.query<{ product_id: string; name: string; bottles_per_case: number; bottles: number }>(
+    `SELECT o.product_id, p.name, p.bottles_per_case, o.bottles
+     FROM (${ORDERED_SQL}) o JOIN products p ON p.id = o.product_id
+     WHERE o.bottles > 0
+     ORDER BY p.name`,
+    [sheetId],
+  );
+  return rows.map((r) => ({
+    productId: r.product_id, name: r.name,
+    bottlesPerCase: num(r.bottles_per_case), bottles: num(r.bottles),
+  }));
 }
 
 /**

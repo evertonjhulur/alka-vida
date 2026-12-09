@@ -26,7 +26,7 @@ import {
 } from './orders.ts';
 import { applyDeliveryMovement, bottleAccount, recordBottlesSold } from './bottles.ts';
 import { takeFinishedGoods, stopBottles } from './stockmoves.ts';
-import { deliversFromTruck, truckPosition } from './trucks.ts';
+import { deliversFromTruck, orderedOnRoundSummary, truckPosition } from './trucks.ts';
 import { listCollections } from './collections.ts';
 import { STOP_ZONES_SQL } from './roundzones.ts';
 import { computeTotals, computeLineTotal } from '@alka/shared';
@@ -1153,5 +1153,7 @@ export async function getSheet(db: Db, sheetId: string) {
     ...sheet, stops,
     collections: await listCollections(db, sheetId),
     truck: await truckPosition(db, sheetId),
+    // What the orders need, per product, before the truck is loaded (8 Dec 2026).
+    ordered: await orderedOnRoundSummary(db, sheetId),
   };
 }

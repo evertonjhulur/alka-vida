@@ -19,7 +19,7 @@ import { num } from './core.ts';
 import { RuleViolation } from '@alka/shared';
 import { owedAtStop } from './delivery.ts';
 import { listCollections } from './collections.ts';
-import { truckPosition } from './trucks.ts';
+import { orderedOnRoundSummary, truckPosition } from './trucks.ts';
 import { qtyWords } from './documents.ts';
 
 const BLUE = '#0E76BC';
@@ -64,6 +64,16 @@ const longDay = (iso: string) => {
 };
 
 const shortName = (n: string) => n.replace(/^Alka Vida\s+/i, '');
+/** Bottles as cases and loose bottles for cased products, else bottles (8 Dec 2026). */
+export const countWords = (bpc: number, bottles: number): string => {
+  if (bpc > 0) {
+    const cs = Math.trunc(bottles / bpc);
+    const rest = bottles - cs * bpc;
+    if (cs === 0) return `${rest} btl`;
+    return `${cs} cs${rest ? ` + ${rest} btl` : ''}`;
+  }
+  return `${bottles} btl`;
+};
 
 interface SheetStop {
   n: number;
@@ -157,7 +167,8 @@ async function sheetData(db: Db, sheetId: string) {
     lines: Array<{ name: string; bottlesPerCase?: number; cases?: number; looseBottles?: number; quantity?: number; unit?: string }>;
   }>;
   const truck = await truckPosition(db, sheetId);
-  return { sheet, stops, collections, truck };
+  const ordered = await orderedOnRoundSummary(db, sheetId);
+  return { sheet, stops, collections, truck, ordered };
 }
 
 /** A small empty box to tick. */
@@ -171,7 +182,7 @@ function blank(doc: PDFKit.PDFDocument, x: number, y: number, w: number): void {
 }
 
 export async function renderDeliverySheetPdf(db: Db, sheetId: string): Promise<{ filename: string; pdf: Buffer }> {
-  const { sheet, stops, collections, truck } = await sheetData(db, sheetId);
+  const { sheet, stops, collections, truck, ordered } = await sheetData(db, sheetId);
 
   const doc = new PDFDocument({ size: 'LETTER', layout: 'landscape', margin: 30, bufferPages: true });
   const chunks: Buffer[] = [];
@@ -194,6 +205,13 @@ export async function renderDeliverySheetPdf(db: Db, sheetId: string): Promise<{
         .join('   ·   ');
       doc.font(B).fontSize(8.5).fillColor(INK).text('On the truck: ', L, y, { continued: true })
         .font(R).fillColor(SOFT).text(loaded, { width: W });
+      y = doc.y + 6;
+    } else if (first && !truck && ordered.length) {
+      // Before a loading is logged, what the orders need (8 Dec 2026), so
+      // the plant can pull the stock from the printed sheet.
+      const need = ordered.map((l) => `${shortName(l.name)} ${countWords(l.bottlesPerCase, l.bottles)}`).join('   ·   ');
+      doc.font(B).fontSize(8.5).fillColor(INK).text('Ordered on this round (not yet loaded): ', L, y, { continued: true })
+        .font(R).fillColor(SOFT).text(need, { width: W });
       y = doc.y + 6;
     }
     // Column heads.

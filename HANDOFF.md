@@ -4249,3 +4249,22 @@ work above.
   clean. Checked on a local copy with Broken Plate's 30 Nov figures:
   dialog, portal statement, combined and Alti PDFs.
 - Web build: dist/assets/index-CAmlqVUi.js and index-CohMtw_X.css.
+
+## Ordered on this round, before loading (8 Dec 2026)
+
+Everton: "how do I see the number of bottles on a route without it being
+loaded yet?" Until now only the Log the loading panel showed it.
+- trucks.ts: orderedOnRound's SQL is now the constant ORDERED_SQL, shared
+  with the new orderedOnRoundSummary(t, sheetId) (product, name, bottles per
+  case, bottles). Pending stops only, less any earlier part delivery; charges
+  and the bottle charge left out, same as the loading.
+- delivery.ts getSheet returns `ordered`; RouteDetail.tsx shows an
+  "Ordered on this round" panel at the top of the side column while the round
+  is open and no loading is logged (cases + bottles, 5-gallon in bottles).
+  Once loaded, The truck panel takes over as before.
+- roundsheet.ts: the delivery sheet PDF prints "Ordered on this round (not yet
+  loaded): ..." under the heading until a loading is logged; after that the
+  existing "On the truck:" line. Nothing is moved by viewing either.
+- Tests: orderedonround.test.ts (1). API 845, web 19 pass; typecheck and build
+  clean. Checked on a local copy (round page, phone width, PDF).
+- Web build: dist/assets/index-CfKvKb1e.js and index-C_5Y9yLl.css.

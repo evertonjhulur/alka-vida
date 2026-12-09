@@ -10,6 +10,17 @@ import {
   type Collection, type Truck,
 } from '../components/Truck';
 
+/** Cases and loose bottles for cased products, else bottles (8 Dec 2026). */
+function countWords(bpc: number, bottles: number): string {
+  if (bpc > 0) {
+    const cs = Math.trunc(bottles / bpc);
+    const rest = bottles - cs * bpc;
+    if (cs === 0) return `${rest} bottle${rest === 1 ? '' : 's'}`;
+    return `${cs} case${cs === 1 ? '' : 's'}${rest ? ` + ${rest} bottle${rest === 1 ? '' : 's'}` : ''}`;
+  }
+  return `${bottles} bottle${bottles === 1 ? '' : 's'}`;
+}
+
 interface Stop {
   id: string;
   customer_name: string;
@@ -50,6 +61,8 @@ interface Sheet {
   stops: Stop[];
   collections: Collection[];
   truck: Truck | null;
+  /** What the orders need, per product, before loading (8 Dec 2026). */
+  ordered?: Array<{ productId: string; name: string; bottlesPerCase: number; bottles: number }>;
   /** The settlement, once done (27 Oct 2026: the notes were hard to find). */
   expected_cash_cents?: number | string | null; actual_cash_cents?: number | string | null; cash_variance_cents?: number | string | null;
   settlement_notes?: string | null; bottle_actual_returned?: number | null; bottle_variance?: number | null;
@@ -671,6 +684,28 @@ export default function RouteDetail({ session }: { session: Session }) {
         </section>
 
         <aside className="inv-side">
+          {/* Before the truck is loaded (8 Dec 2026): what the round's orders
+              need, so the plant can see the bottles without logging a loading. */}
+          {open && !truck && (
+            <section className="panel">
+              <h2 className="side-h">Ordered on this round</h2>
+              {(sheet.ordered ?? []).length === 0 ? (
+                <p className="muted small" style={{ margin: 0 }}>No goods on this round's orders yet.</p>
+              ) : (
+                <>
+                  {(sheet.ordered ?? []).map((l) => (
+                    <div key={l.productId} className="total-line">
+                      <span>{l.name.replace(/^Alka Vida\s+/i, '')}</span>
+                      <span>{countWords(l.bottlesPerCase, l.bottles)}</span>
+                    </div>
+                  ))}
+                  <p className="muted small" style={{ margin: '8px 0 0' }}>
+                    From the orders now on the round, not yet loaded. It changes as orders are added or moved.
+                  </p>
+                </>
+              )}
+            </section>
+          )}
           {truck && (
             <section className="panel">
               <h2 className="side-h">The truck</h2>
