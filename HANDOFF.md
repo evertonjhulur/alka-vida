@@ -4268,3 +4268,34 @@ loaded yet?" Until now only the Log the loading panel showed it.
 - Tests: orderedonround.test.ts (1). API 845, web 19 pass; typecheck and build
   clean. Checked on a local copy (round page, phone width, PDF).
 - Web build: dist/assets/index-CfKvKb1e.js and index-C_5Y9yLl.css.
+
+## Reports › Payments (8 Dec 2026)
+
+Everton: "a payment report, matching what monies came in and when and how".
+His choices: every payment one line each, totals by day and method, totals by
+method for the period, split by where it came in; driver cash counts on the
+DAY OF THE DELIVERY; a clear record, not a bank reconciliation; on screen,
+Excel and PDF.
+- services/paymentsreport.ts paymentsReport(db, from, to): Confirmed
+  payments. Day = the round's delivery_date when delivery_sheet_id is set
+  (round payments are only written at settlement, dated now()), else
+  business_date(payment_date); recordedDay is kept for "recorded ...".
+  Rows sharing receipt number + day + customer + method + is_reversal are one
+  line (a payment over several invoices). Left out: kind 'Rounding' and
+  'Opening credit', and a reversed payment together with its reversal (an
+  edit or move re-inserts a fresh payment on its own date, so pairs cancel).
+  A reversal with no reverses_payment_id stays as a minus line.
+  Source: Driver (delivery_sheet_id), Transfer (method Bank Transfer, no
+  round), else Office. "Advertising offset" is listed but kept out of the
+  money totals (NOT_MONEY). `unsettled`: payment_amount_cents on unsettled
+  stops of Open rounds dated in the period ("Still with drivers").
+- services/paymentspdf.ts renderPaymentsPdf: Summary, By where it came in,
+  By day, Every payment. Same look as the Complimentary PDF.
+- Routes GET /api/reports/payments and /api/reports/payments.pdf (office),
+  in server.ts beside Complimentary.
+- Web: components/PaymentsReport.tsx (tab body, filters Find/How/Where,
+  paymentsCsv for Export to Excel); Reports.tsx tab 'payments' after Sales
+  transactions, Open PDF button.
+- Tests: paymentsreport.test.ts (4). API 849, web 19 pass; typecheck and
+  build clean. Checked on a local copy (screen, phone width, PDF).
+- Web build: dist/assets/index-CusT5s2b.js (css unchanged, index-C_5Y9yLl.css).

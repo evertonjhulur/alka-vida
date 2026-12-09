@@ -2,6 +2,7 @@ import { Fragment, useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api, openPdf } from '../lib/api';
 import { downloadCsv } from '../lib/csv';
+import PaymentsReport, { paymentsCsv, type PaymentsReportData } from '../components/PaymentsReport';
 import { money, day, todayInJamaica } from '../lib/format';
 import { SamePersonFlag } from '../components/Truck';
 import { ProductionTab, PurchasingTab, productionCsv, purchasingCsv, type ProductionBy, type ProductionReport, type PurchasingReport } from '../components/OpsReports';
@@ -131,7 +132,7 @@ interface MaterialCost {
 }
 
 const TABS = [
-  ['sales', 'Sales'], ['eod', 'End of day'], ['transactions', 'Sales transactions'], ['margin', 'Margin'], ['rounds', 'Rounds and cash'], ['loadings', 'Truck loadings'], ['production', 'Production'], ['purchasing', 'Purchasing'],
+  ['sales', 'Sales'], ['eod', 'End of day'], ['transactions', 'Sales transactions'], ['payments', 'Payments'], ['margin', 'Margin'], ['rounds', 'Rounds and cash'], ['loadings', 'Truck loadings'], ['production', 'Production'], ['purchasing', 'Purchasing'],
   ['owed', 'Money owed'], ['bottles', 'Bottles'], ['discounts', 'Discounts'], ['complimentary', 'Complimentary'], ['materials', 'Material cost'],
 ] as const;
 
@@ -215,6 +216,7 @@ export default function Reports() {
   const [comp, setComp] = useState<CompReport | null>(null);
   const [compOpen, setCompOpen] = useState<string | null>(null);
   const [txns, setTxns] = useState<Txn[] | null>(null);
+  const [pays, setPays] = useState<PaymentsReportData | null>(null);
   const [loadings, setLoadings] = useState<Loading[] | null>(null);
   const [production, setProduction] = useState<ProductionReport | null>(null);
   const [purchasing, setPurchasing] = useState<PurchasingReport | null>(null);
@@ -237,6 +239,7 @@ export default function Reports() {
     if (tab === 'margin') api.get<Margin[]>(`/api/reports/margin?${qs}`).then(setMargin).catch(fail);
     if (tab === 'loadings') api.get<Loading[]>(`/api/reports/loadings?${qs}`).then(setLoadings).catch(fail);
     if (tab === 'transactions') api.get<Txn[]>(`/api/reports/sales-transactions?${qs}`).then(setTxns).catch(fail);
+    if (tab === 'payments') { setPays(null); api.get<PaymentsReportData>(`/api/reports/payments?${qs}`).then(setPays).catch(fail); }
     if (tab === 'eod') { setEod(null); api.get<EndOfDay>(`/api/reports/end-of-day?day=${eodDay}`).then(setEod).catch(fail); }
     if (tab === 'production') api.get<ProductionReport>(`/api/reports/production?${qs}${qs ? '&' : ''}by=${prodBy}`).then(setProduction).catch(fail);
     if (tab === 'purchasing') api.get<PurchasingReport>(`/api/reports/purchasing?${qs}`).then(setPurchasing).catch(fail);
@@ -372,6 +375,8 @@ export default function Reports() {
         [], ['Empties at the plant', 'Full, in stock', 'Out with customers', 'Lost on the road', 'Scrapped'],
         ...(pool ? [[pool.empties, pool.full, pool.withCustomers, pool.lostOnRoad, pool.scrapped]] : []),
       ]);
+    } else if (tab === 'payments' && pays) {
+      downloadCsv(file('payments'), paymentsCsv(pays, range.label));
     } else if (tab === 'complimentary' && comp) {
       downloadCsv(file('complimentary'), [
         ['Date', 'Customer', 'Order', 'Invoice', 'Product', 'Quantity', 'Value (their price, before GCT)', 'Material cost', 'Kind', 'Reason', 'Approved by'],
@@ -1160,7 +1165,7 @@ export default function Reports() {
     );
   };
 
-  const body = tab === 'sales' ? salesTab() : tab === 'eod' ? eodTab() : tab === 'transactions' ? transactionsTab() : tab === 'margin' ? marginTab() : tab === 'rounds' ? roundsTab() : tab === 'loadings' ? loadingsTab() : tab === 'production' ? <ProductionTab data={production} by={prodBy} setBy={setProdBy} label={range.label} />
+  const body = tab === 'sales' ? salesTab() : tab === 'eod' ? eodTab() : tab === 'transactions' ? transactionsTab() : tab === 'payments' ? <PaymentsReport data={pays} label={range.label} /> : tab === 'margin' ? marginTab() : tab === 'rounds' ? roundsTab() : tab === 'loadings' ? loadingsTab() : tab === 'production' ? <ProductionTab data={production} by={prodBy} setBy={setProdBy} label={range.label} />
     : tab === 'purchasing' ? <PurchasingTab data={purchasing} label={range.label} /> : tab === 'owed' ? owedTab()
     : tab === 'bottles' ? bottlesTab() : tab === 'discounts' ? discountsTab() : tab === 'complimentary' ? compTab() : materialsTab();
 
@@ -1176,6 +1181,7 @@ export default function Reports() {
                 : tab === 'production' ? <>Production runs dated {range.label === 'all time' ? 'at any time' : `in ${range.label}`}.</>
                 : tab === 'purchasing' ? <>Purchase orders raised {range.label === 'all time' ? 'at any time' : `in ${range.label}`}, and older ones still open.</>
                 : tab === 'rounds' ? <>Rounds dated {range.label === 'all time' ? 'at any time' : `in ${range.label}`}.</>
+                : tab === 'payments' ? <>Money that came in {range.label === 'all time' ? 'at any time' : `in ${range.label}`}: when, how and where.</>
                 : tab === 'complimentary' ? <>Complimentary water that went out {range.label === 'all time' ? 'at any time' : `in ${range.label}`}.</>
                 : <>From invoices dated {range.label === 'all time' ? 'at any time' : `in ${range.label}`}, before GCT unless it says otherwise.</>}
           </p>
@@ -1183,6 +1189,10 @@ export default function Reports() {
         <div className="record-actions">
           {tab === 'eod' && (
             <button className="secondary" onClick={() => { setError(null); openPdf(`/api/reports/end-of-day.pdf?day=${eodDay}`).catch((e) => setError(e.message)); }}>
+              Open PDF</button>
+          )}
+          {tab === 'payments' && (
+            <button className="secondary" onClick={() => { setError(null); openPdf(`/api/reports/payments.pdf?${qs}`).catch((e) => setError(e.message)); }}>
               Open PDF</button>
           )}
           {tab === 'complimentary' && (

@@ -44,6 +44,8 @@ import * as inventory from './services/inventory.ts';
 import * as reports from './services/reports.ts';
 import * as complimentary from './services/complimentary.ts';
 import { renderComplimentaryPdf } from './services/complimentarypdf.ts';
+import { paymentsReport } from './services/paymentsreport.ts';
+import { renderPaymentsPdf } from './services/paymentspdf.ts';
 import * as quotations from './services/quotations.ts';
 import * as catalog from './services/catalog.ts';
 import * as audits from './services/audits.ts';
@@ -2148,6 +2150,22 @@ export async function buildServer(db: Db) {
     });
 
   /* ---------------- reports ---------------- */
+
+  // Payments received (8 Dec 2026): what money came in, when and how.
+  app.get('/api/reports/payments', { preHandler: allow('admin', 'user') },
+    async (req) => {
+      const q = req.query as { from?: string; to?: string };
+      return paymentsReport(db, q.from || null, q.to || null);
+    });
+  app.get('/api/reports/payments.pdf', { preHandler: allow('admin', 'user') },
+    async (req, reply) => {
+      const q = req.query as { from?: string; to?: string };
+      const doc = await renderPaymentsPdf(db, q.from || null, q.to || null);
+      return reply
+        .header('content-type', 'application/pdf')
+        .header('content-disposition', `inline; filename="${doc.filename}"`)
+        .send(doc.pdf);
+    });
 
   app.get('/api/reports/discounts', { preHandler: allow('admin', 'user') },
     async (req) => {
