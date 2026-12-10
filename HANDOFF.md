@@ -4299,3 +4299,79 @@ Excel and PDF.
 - Tests: paymentsreport.test.ts (4). API 849, web 19 pass; typecheck and
   build clean. Checked on a local copy (screen, phone width, PDF).
 - Web build: dist/assets/index-CusT5s2b.js (css unchanged, index-C_5Y9yLl.css).
+
+## Complimentary tick on the admin invoice edit (9 Dec 2026)
+
+Everton (SO-001547): "include complimentary status in the edit invoice
+feature. So if unchecked, it reverses the complimentary count on the customer
+allocation and the complimentary report. It would also retroactively correct
+the order details."
+- InvoiceDetail.tsx edit panel: a complimentary line shows a ticked
+  "Complimentary" box (with "(from their allowance)" for allowance lines) and
+  "no charge · worth $X" instead of a price. Unticking puts the value in the
+  price box (editable); re-ticking restores it (EditRow.origComp). A notice
+  names the order(s) corrected. Only lines that were complimentary get the
+  tick: making water complimentary stays with the order / Make it
+  complimentary.
+- services/invoicecomp.ts: invoiceLineSnapshot + chargeUntickedOnOrders,
+  called from editInvoice (the admin wrapper only, not editInvoiceIn, so
+  stop corrections and repriceInvoices are unchanged). Per order + product +
+  comp_kind: complimentary units went down AND charged units went up ->
+  the order lines are charged at the invoice's price (complimentary false,
+  allowance_id/value/comp_kind cleared), order totals recomputed, pending
+  Complimentary requests closed if nothing complimentary is left, audit on
+  the order (complimentaryCharged). Removed (not charged): order untouched.
+  Part of a line charged: refused. A line's order is l.order_id, else the
+  invoice's only order via invoice_orders (single-order invoices leave
+  order_id null). editInvoice now also returns chargedOnOrders (with
+  alsoOn = other live invoices of the order still showing it complimentary).
+- Report and allowance follow automatically: both read order_line_items.
+- Fix, invoicegroups.ts: a one-order invoice with several products was laid
+  out "by order" with one "-" order per product (lines with no order_id each
+  stood alone). Now by-order only when some line names an order or reference.
+  Affected screen and PDF since the 7 Dec build.
+- Tests: invoicecomp.test.ts (4), invoicebyorder.test.ts (+1). API 854,
+  web 19 pass; typecheck and build clean. Checked on a local copy.
+- Web build: dist/assets/index-BSXY_JfE.js (css unchanged).
+
+## Aged receivables as at any day; money collected on Sales (10 Dec 2026)
+
+Everton: "Can we generate an aging report as at particular day now?" Until
+now Reports > Money owed was today only. His choices: payments count by DATE
+PAID; "do it like QuickBooks, Current shows as current"; screen, Excel and
+PDF. Also: the Sales report should show money collected, broken out by
+payment type.
+- services/aging.ts agingSchedule(db, asAt?): replaces the old function in
+  reports.ts (reports.ts re-exports it). QuickBooks columns current / d30
+  (1-30) / d60 (31-60) / d90 (61-90) / d91 (91 and over), each invoice aged
+  by days past its own due date as at the day. Rebuilt from dated records:
+  invoices by invoice_date; an invoice voided AFTER the day still counts
+  (void day = first audit_log Invoice entry with lifecycle Cancelled, else
+  updated_at); voided opening balances (replaced by the reconciled QuickBooks
+  list, 30 Nov) never count; Confirmed payments by day = round delivery_date
+  when delivery_sheet_id is set, else business_date(payment_date) (same rule
+  as the Payments report); reversals on their own day; credit applications by
+  business_date(created_at). Payments sit against the invoice they are on
+  NOW (as QuickBooks does), so net per customer is exact but a payment moved
+  off a voided invoice shows as credit. asAt >= today = live, no date
+  filters, net = customer_balances. Earliest day = first opening-balance
+  invoice's created day (go-live); earlier is a RuleViolation pointing to
+  QuickBooks. Returns asOf, live, earliest, invoices[].voidedSince.
+- services/agingpdf.ts renderAgingPdf(db, asAt, age): landscape; 'all' =
+  summary by customer + open invoices by customer; one column = its invoices.
+- Routes: GET /api/reports/aging?asAt=, GET /api/reports/aging.pdf?asAt=&age=.
+- Dashboard: Money owed now Current / 1-30 / 31-60 / 61-90 / 91 and over
+  (dashboard SQL gained d91; old d90 "over 60" link now opens 61-90).
+- Web Reports.tsx Money owed: URL param asat; Today / End of <last month> /
+  End of <month before> pills and an "As at" date box (min = earliest);
+  Open PDF follows the chosen day and column; Excel export has the summary
+  then every open invoice; "voided since" tag.
+- Sales: salesReport returns `collected` (paymentsReport for the same period:
+  moneyCents, payments, byMethod with label/count/cents/money, withDrivers*).
+  Sales tab shows "Money collected" beside "For QuickBooks" (.report-pair),
+  money methods, total, Advertising offset apart, still-with-drivers note;
+  in the Excel export too.
+- Tests: aging.test.ts (+3), salescollected.test.ts (1). API 852, shared 80,
+  web 19 pass; web typecheck and build clean. Checked on a local copy
+  (desktop, phone, PDF).
+- Web build: dist/assets/index-DxmlNmKb.js and index-DNaWTwT-.css.

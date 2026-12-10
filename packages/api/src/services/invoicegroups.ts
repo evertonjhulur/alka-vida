@@ -77,7 +77,9 @@ export async function invoiceOrderGroups(
 ): Promise<{ groups: OrderGroup[]; discountsOnOrders: boolean } | null> {
   if (inv.isCreditNote || (inv.isOpeningBalance && inv.lines.length === 0)) return null;
   const raw = byOrderGroups(inv.lines, inv.invoiceDate);
-  if (raw.length < 2) return null;
+  // An invoice of one order names no order on its lines: it stays product
+  // by product, not one "order" per product (fixed 9 Dec 2026).
+  if (raw.length < 2 || !raw.some((g) => g.orderId || g.reference)) return null;
 
   const ids = [...new Set(raw.map((g) => g.orderId).filter(Boolean))] as string[];
   const orders = ids.length === 0 ? [] : await t.query<{

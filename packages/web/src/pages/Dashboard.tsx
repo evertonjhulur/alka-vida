@@ -7,7 +7,7 @@ import NoRoundPanel from '../components/NoRoundPanel';
 
 interface Aging {
   currentCents: number; d30Cents: number; d60Cents: number;
-  d90Cents: number; totalCents: number;
+  d90Cents: number; d91Cents?: number; totalCents: number;
 }
 interface Debtor {
   customer_id: string; name: string; balance_cents: string; days_overdue: number | null;
@@ -100,7 +100,7 @@ export default function Dashboard({ session }: { session: Session }) {
   const onRoad = d.rounds.filter((r) => day(r) === todayIso && !finished(r));
   const comingUp = d.rounds.filter((r) => day(r) > todayIso && !finished(r));
   const stopsLeft = onRoad.reduce((s, r) => s + (r.stops - r.done), 0);
-  const overdue = d.aging.d30Cents + d.aging.d60Cents + d.aging.d90Cents;
+  const overdue = d.aging.d30Cents + d.aging.d60Cents + d.aging.d90Cents + (d.aging.d91Cents ?? 0);
   const firstName = session.name.split(' ')[0];
 
   /** A plain function returning JSX, not a nested component. */
@@ -254,16 +254,19 @@ export default function Dashboard({ session }: { session: Session }) {
             {/* Each figure opens its schedule (27 Oct 2026). */}
             <div className="aging">
               <Link className="age" to="/reports?tab=owed&age=current" title="See the invoices not yet due">
-                <b>Not yet due</b><span>{money(d.aging.currentCents)}</span>
+                <b>Current</b><span>{money(d.aging.currentCents)}</span>
               </Link>
-              <Link className="age" to="/reports?tab=owed&age=d30" title="See the invoices 1–30 days late">
+              <Link className="age" to="/reports?tab=owed&age=d30" title="See the invoices 1–30 days past due">
                 <b>1–30 days</b><span>{money(d.aging.d30Cents)}</span>
               </Link>
-              <Link className="age" to="/reports?tab=owed&age=d60" title="See the invoices 31–60 days late">
+              <Link className="age" to="/reports?tab=owed&age=d60" title="See the invoices 31–60 days past due">
                 <b>31–60 days</b><span>{money(d.aging.d60Cents)}</span>
               </Link>
-              <Link className={`age${d.aging.d90Cents > 0 ? ' over' : ''}`} to="/reports?tab=owed&age=d90" title="See the invoices over 60 days late">
-                <b>Over 60 days</b><span>{money(d.aging.d90Cents)}</span>
+              <Link className="age" to="/reports?tab=owed&age=d90" title="See the invoices 61–90 days past due">
+                <b>61–90 days</b><span>{money(d.aging.d90Cents)}</span>
+              </Link>
+              <Link className={`age${(d.aging.d91Cents ?? 0) > 0 ? ' over' : ''}`} to="/reports?tab=owed&age=d91" title="See the invoices over 90 days past due">
+                <b>91 and over</b><span>{money(d.aging.d91Cents ?? 0)}</span>
               </Link>
             </div>
 

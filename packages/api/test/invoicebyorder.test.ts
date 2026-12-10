@@ -30,6 +30,18 @@ describe('weekly invoice laid out by order', () => {
     ]);
   });
 
+  test('an invoice of one order with several products stays product by product', async () => {
+    const { invoiceOrderGroups } = await import('../src/services/invoicegroups.ts');
+    const g = await invoiceOrderGroups(f.db, {
+      lines: [
+        { order_id: null, reference: null, delivered_on: null, line_total_cents: 96000, product_name: '5 Gallon' },
+        { order_id: null, reference: null, delivered_on: null, line_total_cents: 528000, product_name: '1.5L' },
+      ],
+      invoiceDate: '2026-12-09', discountCents: 0, isCreditNote: false, isOpeningBalance: false,
+    });
+    assert.equal(g, null);
+  });
+
   test('an invoice of several orders, one discounted, prints with the same totals', async () => {
     const mk = async (no: string, pct: number) => (await f.db.one<{ id: string }>(
       `INSERT INTO customer_orders (customer_id, order_number, status, delivery_mode, discount_percent)

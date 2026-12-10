@@ -33,6 +33,11 @@ interface Sales {
   byZone: Array<{ zone: string; invoices: number; cents: number }>;
   topCustomers: Array<{ customerId: string; name: string; invoices: number; cents: number }>;
   bottles: { out: number; back: number; lost: number };
+  /** Money collected in the period, by payment type (10 Dec 2026). */
+  collected?: {
+    moneyCents: number; payments: number; withDriversCents: number; withDriversRounds: number;
+    byMethod: Array<{ method: string; label: string; count: number; cents: number; money: boolean }>;
+  };
 }
 interface NotInvoiced {
   deliveries: number; netCents: number; grossCents: number; gctCents: number;
@@ -98,19 +103,21 @@ interface Margin {
   returnable: boolean; bomLines: number; costedLines: number; materialPerBottleCents: number | null;
   materialCents: number | null; marginCents: number | null; marginPercent: number | null;
 }
-/** The aged schedule (27 Oct 2026); see reports.agingSchedule. */
-type Age = 'current' | 'd30' | 'd60' | 'd90';
+/** The aged schedule, as at any day (10 Dec 2026); see services/aging.ts. QuickBooks columns. */
+type Age = 'current' | 'd30' | 'd60' | 'd90' | 'd91';
+type AgeTotals = { currentCents: number; d30Cents: number; d60Cents: number; d90Cents: number; d91Cents: number; openCents: number };
 interface Aging {
-  asOf: string;
-  totals: { currentCents: number; d30Cents: number; d60Cents: number; d90Cents: number; openCents: number; creditCents: number; netCents: number };
-  customers: Array<{ customerId: string; name: string; active: boolean; phone: string | null; currentCents: number; d30Cents: number;
-    d60Cents: number; d90Cents: number; openCents: number; creditCents: number; netCents: number; invoices: number; oldestDaysLate: number }>;
+  asOf: string; live: boolean; earliest: string | null;
+  totals: AgeTotals & { creditCents: number; netCents: number };
+  customers: Array<AgeTotals & { customerId: string; name: string; active: boolean; phone: string | null;
+    creditCents: number; netCents: number; invoices: number; oldestDaysLate: number }>;
   invoices: Array<{ invoiceId: string; number: string; customerId: string; customer: string; invoiceDate: string; dueDate: string | null;
-    daysLate: number; bucket: Age; totalCents: number; paidCents: number; balanceCents: number; openingBalance: boolean }>;
+    daysLate: number; bucket: Age; totalCents: number; paidCents: number; balanceCents: number; openingBalance: boolean; voidedSince: boolean }>;
 }
-const AGES: Array<[Age | 'all', string]> = [['current', 'Not yet due'], ['d30', '1–30 days'], ['d60', '31–60 days'], ['d90', 'Over 60 days'], ['all', 'All owed']];
-const ageCents = (t: { currentCents: number; d30Cents: number; d60Cents: number; d90Cents: number; openCents: number }, a: Age | 'all') =>
-  a === 'all' ? t.openCents : a === 'current' ? t.currentCents : a === 'd30' ? t.d30Cents : a === 'd60' ? t.d60Cents : t.d90Cents;
+const AGES: Array<[Age | 'all', string]> = [['current', 'Current'], ['d30', '1–30'], ['d60', '31–60'], ['d90', '61–90'], ['d91', '91 and over'], ['all', 'All owed']];
+const AGE_KEYS: Age[] = ['current', 'd30', 'd60', 'd90', 'd91'];
+const ageCents = (t: AgeTotals, a: Age | 'all') =>
+  a === 'all' ? t.openCents : a === 'current' ? t.currentCents : a === 'd30' ? t.d30Cents : a === 'd60' ? t.d60Cents : a === 'd90' ? t.d90Cents : t.d91Cents;
 /** The jug cycle (3 Nov 2026): each figure read from its one home. */
 interface Pool { empties: number; full: number; withCustomers: number; lostOnRoad: number; scrapped: number }
 interface DiscountTotals { totalDiscountCents: number; discountedDocumentCount: number; averageDiscountPercent: number }
@@ -191,6 +198,13 @@ export default function Reports() {
   const [params, setParams] = useSearchParams();
   const tab = (TABS.some(([k]) => k === params.get('tab')) ? params.get('tab') : 'sales') as Tab;
   const age = (AGES.some(([k]) => k === params.get('age')) ? params.get('age') : 'all') as Age | 'all';
+  const asAtParam = params.get('asat');
+  const asAt = asAtParam && /^\d{4}-\d{2}-\d{2}$/.test(asAtParam) && asAtParam < todayInJamaica() ? asAtParam : '';
+  const setAsAt = (d: string) => {
+    const next = new URLSearchParams(params);
+    if (d && d < todayInJamaica()) next.set('asat', d); else next.delete('asat');
+    setParams(next, { replace: true });
+  };
   const [period, setPeriodState] = useState<Period>(() => {
     try {
       const saved = localStorage.getItem('reports.period') as Period | null;
@@ -247,10 +261,14 @@ export default function Reports() {
     if (tab === 'complimentary') { setComp(null); api.get<CompReport>(`/api/reports/complimentary?${qs}`).then(setComp).catch(fail); }
   }, [tab, qs, eodDay, prodBy]);
   useEffect(() => {
-    if (tab === 'owed' && !owed) api.get<Aging>('/api/reports/aging').then(setOwed).catch((e) => setError(e.message));
     if (tab === 'bottles' && !pool) api.get<Pool>('/api/reports/bottle-pool').then(setPool).catch(() => setPool(null));
     if (tab === 'materials' && !materials) api.get<MaterialCost[]>('/api/reports/material-costs').then(setMaterials).catch((e) => setError(e.message));
   }, [tab]);
+  useEffect(() => {
+    if (tab !== 'owed') return;
+    setOwed(null); setError(null);
+    api.get<Aging>(`/api/reports/aging${asAt ? `?asAt=${asAt}` : ''}`).then(setOwed).catch((e) => setError(e.message));
+  }, [tab, asAt]);
 
   const periodMatters = !['owed', 'materials', 'eod'].includes(tab);
   const file = (what: string) => `alka-vida-${what}${range.from ? `-${range.from}-to-${range.to}` : ''}.csv`;
@@ -271,6 +289,13 @@ export default function Reports() {
         ] : []),
         ['Invoices', sales.totals.invoices], ['Credit notes', sales.totals.creditNotes],
         ['Customers buying', sales.totals.customers], [],
+        ...(sales.collected ? [
+          ['Money collected', 'Payments', 'Amount'],
+          ...sales.collected.byMethod.map((m) => [m.label + (m.money ? '' : ' (not money, not in the total)'), m.count, dollars(m.cents)]),
+          ['Total money collected', sales.collected.payments, dollars(sales.collected.moneyCents)],
+          ...(sales.collected.withDriversCents ? [['Still with drivers, rounds not settled (not in the total)', '', dollars(sales.collected.withDriversCents)]] : []),
+          [],
+        ] : []),
         ['Product', 'Cases', 'Bottles', 'Sales (before discount and GCT)'],
         ...sales.byProduct.map((p) => [p.name, p.cases, p.bottles, dollars(p.cents)]), [],
         ['Where it went', 'Invoices', 'Sales before GCT'],
@@ -353,18 +378,23 @@ export default function Reports() {
     } else if (tab === 'owed' && owed) {
       if (age === 'all') {
         downloadCsv(`alka-vida-aged-receivables-${owed.asOf}.csv`, [
-          ['Aged receivables', `as of ${owed.asOf}`], [],
-          ['Customer', 'Not yet due', '1-30 days', '31-60 days', 'Over 60 days', 'Open invoices', 'Credit not applied', 'Net owed'],
-          ...owed.customers.map((c) => [c.name + (c.active ? '' : ' (inactive)'), dollars(c.currentCents), dollars(c.d30Cents), dollars(c.d60Cents),
-            dollars(c.d90Cents), dollars(c.openCents), dollars(c.creditCents), dollars(c.netCents)]),
-          ['Total', dollars(owed.totals.currentCents), dollars(owed.totals.d30Cents), dollars(owed.totals.d60Cents), dollars(owed.totals.d90Cents),
+          ['Aged receivables', `as at ${owed.asOf}`], [],
+          ['Customer', 'Current', '1-30', '31-60', '61-90', '91 and over', 'Open invoices', 'Credit not applied', 'Net owed'],
+          ...owed.customers.map((c) => [c.name + (c.active ? '' : ' (inactive)'), ...AGE_KEYS.map((k) => dollars(ageCents(c, k))),
+            dollars(c.openCents), dollars(c.creditCents), dollars(c.netCents)]),
+          ['Total', ...AGE_KEYS.map((k) => dollars(ageCents(owed.totals, k))),
             dollars(owed.totals.openCents), dollars(owed.totals.creditCents), dollars(owed.totals.netCents)],
+          [],
+          ['Open invoices'],
+          ['Customer', 'Invoice', 'Invoice date', 'Due', 'Days past due', 'Age', 'Total', 'Paid', 'Open balance'],
+          ...owed.invoices.map((i) => [i.customer, i.number + (i.voidedSince ? ' (voided since)' : ''), i.invoiceDate, i.dueDate ?? '', i.daysLate,
+            AGES.find(([k]) => k === i.bucket)![1], dollars(i.totalCents), dollars(i.paidCents), dollars(i.balanceCents)]),
         ]);
       } else {
         const list = owed.invoices.filter((i) => i.bucket === age);
         downloadCsv(`alka-vida-owed-${age}-${owed.asOf}.csv`, [
-          [`Money owed: ${AGES.find(([k]) => k === age)![1]}`, `as of ${owed.asOf}`], [],
-          ['Customer', 'Invoice', 'Invoice date', 'Due', 'Days late', 'Total', 'Paid', 'Owed'],
+          [`Aged receivables: ${AGES.find(([k]) => k === age)![1]}`, `as at ${owed.asOf}`], [],
+          ['Customer', 'Invoice', 'Invoice date', 'Due', 'Days past due', 'Total', 'Paid', 'Open balance'],
           ...list.map((i) => [i.customer, i.number, i.invoiceDate, i.dueDate ?? '', i.daysLate, dollars(i.totalCents), dollars(i.paidCents), dollars(i.balanceCents)]),
           ['Total', '', '', '', '', '', '', dollars(list.reduce((a, i) => a + i.balanceCents, 0))],
         ]);
@@ -453,7 +483,40 @@ export default function Reports() {
     const zoneTotal = sales.byZone.reduce((s, z) => s + z.cents, 0);
     const wait = sales.notInvoiced;
     const waiting = wait?.deliveries ?? 0;
-    if (t.invoices === 0 && waiting === 0) return <div className="panel"><p className="muted" style={{ margin: 0 }}>No sales in {range.label}.</p></div>;
+    const c = sales.collected;
+    // Money collected in the period, by payment type (10 Dec 2026): the same
+    // figures as the Payments tab.
+    const collectedPanel = c && (
+      <section className="panel">
+        <h2 className="side-h">Money collected, {range.label}</h2>
+        {c.byMethod.length === 0 ? <p className="muted small" style={{ margin: 0 }}>No payments in this period.</p> : (
+          <>
+            {c.byMethod.filter((m) => m.money).map((m) => (
+              <div className="total-line" key={m.method}><span>{m.label} ({m.count})</span><span>{money(m.cents)}</span></div>
+            ))}
+            <div className="total-line grand"><span>Total collected ({c.payments - c.byMethod.filter((m) => !m.money).reduce((a, m) => a + m.count, 0)})</span><span>{money(c.moneyCents)}</span></div>
+            {c.byMethod.filter((m) => !m.money).map((m) => (
+              <div className="total-line" key={m.method}><span className="muted">{m.label} ({m.count}), not money</span><span className="muted">{money(m.cents)}</span></div>
+            ))}
+          </>
+        )}
+        {c.withDriversCents > 0 && (
+          <div className="total-line" style={{ marginTop: 6 }}>
+            <span className="muted">Still with drivers, {c.withDriversRounds} round{c.withDriversRounds === 1 ? '' : 's'} not settled (not in the total)</span>
+            <span className="muted">{money(c.withDriversCents)}</span></div>
+        )}
+        <p className="muted small" style={{ marginBottom: 0 }}>
+          With GCT, whatever it paid for. A driver's collection counts on the day of the delivery.{' '}
+          <button type="button" className="as-link small" onClick={() => setParams({ tab: 'payments' }, { replace: true })}>See every payment</button>
+        </p>
+      </section>
+    );
+    if (t.invoices === 0 && waiting === 0) return (
+      <>
+        <div className="panel"><p className="muted" style={{ margin: 0 }}>No sales in {range.label}.</p></div>
+        {collectedPanel}
+      </>
+    );
     return (
       <>
         <div className="stat-row">
@@ -467,7 +530,8 @@ export default function Reports() {
           <div className="stat"><div className="stat-label">Returnable bottles</div><div className="stat-value">{sales.bottles.out} out · {sales.bottles.back} back</div>
             <div className="stat-note">{Math.max(sales.bottles.out - sales.bottles.back - sales.bottles.lost, 0)} still with customers</div></div>
         </div>
-        <section className="panel" style={{ maxWidth: 520 }}>
+        <div className="report-pair">
+        <section className="panel">
           <h2 className="side-h">For QuickBooks, {range.label}</h2>
           <div className="total-line"><span>Invoiced, before GCT</span><span>{money(t.netCents)}</span></div>
           <div className="total-line"><span>Less {t.creditNotes} credit note{t.creditNotes === 1 ? '' : 's'}, before GCT</span><span>−{money(t.creditNoteNetCents)}</span></div>
@@ -496,6 +560,8 @@ export default function Reports() {
             </button>
           </p>
         </section>
+        {collectedPanel}
+        </div>
         {t.invoices > 0 && <div className="report-grid">
           <section className="panel">
             {top && <h2 className="side-h">{short(top.name)} brings in the most: {pct(top.cents, productTotal)}% of sales</h2>}
@@ -862,7 +928,7 @@ export default function Reports() {
       <div className="age-tiles" role="group" aria-label="How late">
         {AGES.map(([k, label]) => (
           <button key={k} type="button" aria-pressed={age === k} onClick={() => pickAge(k)}
-                  className={`age-tile${age === k ? ' on' : ''}${k === 'd90' && t.d90Cents > 0 ? ' over' : ''}`}>
+                  className={`age-tile${age === k ? ' on' : ''}${k === 'd91' && t.d91Cents > 0 ? ' over' : ''}`}>
             <b>{label}</b><span>{money(ageCents(t, k))}</span>
           </button>
         ))}
@@ -878,33 +944,32 @@ export default function Reports() {
           <div className="panel" style={{ padding: 0 }}>
             <div className="table-scroll">
               <table className="report-table">
-                <thead><tr><th>Customer</th><th className="num">Not yet due</th><th className="num">1–30</th><th className="num">31–60</th>
-                  <th className="num">Over 60</th><th className="num">Credit</th><th className="num">Net owed</th></tr></thead>
+                <thead><tr><th>Customer</th>{AGE_KEYS.map((k) => <th key={k} className="num">{AGES.find(([x]) => x === k)![1]}</th>)}
+                  <th className="num">Credit</th><th className="num">Net owed</th></tr></thead>
                 <tbody>
                   {owed.customers.map((c) => (
                     <tr key={c.customerId}>
-                      <td><Link to={`/customers/${c.customerId}?tab=transactions`}>{c.name}</Link>
+                      <td style={{ minWidth: 170 }}><Link to={`/customers/${c.customerId}?tab=transactions`}>{c.name}</Link>
                         {!c.active && <span className="muted small"> · inactive</span>}
-                        <div className="muted small">{c.invoices} open invoice{c.invoices === 1 ? '' : 's'}{c.oldestDaysLate > 0 ? `, oldest ${c.oldestDaysLate} days late` : ''}</div></td>
-                      <td className="num">{c.currentCents ? money(c.currentCents) : '—'}</td>
-                      <td className="num">{c.d30Cents ? money(c.d30Cents) : '—'}</td>
-                      <td className="num">{c.d60Cents ? money(c.d60Cents) : '—'}</td>
-                      <td className={`num${c.d90Cents ? ' bad-text' : ''}`}>{c.d90Cents ? money(c.d90Cents) : '—'}</td>
+                        <div className="muted small">{c.invoices} open invoice{c.invoices === 1 ? '' : 's'}{c.oldestDaysLate > 0 ? `, oldest ${c.oldestDaysLate} days past due` : ''}</div></td>
+                      {AGE_KEYS.map((k) => (
+                        <td key={k} className={`num${k === 'd91' && c.d91Cents ? ' bad-text' : ''}`}>{ageCents(c, k) ? money(ageCents(c, k)) : '—'}</td>
+                      ))}
                       <td className="num">{c.creditCents ? money(c.creditCents) : '—'}</td>
                       <td className="num"><strong>{c.netCents < 0 ? `${money(-c.netCents)} in credit` : money(c.netCents)}</strong></td>
                     </tr>
                   ))}
                   <tr className="group-row">
                     <td><strong>{owed.customers.length} customers</strong></td>
-                    <td className="num"><strong>{money(t.currentCents)}</strong></td><td className="num"><strong>{money(t.d30Cents)}</strong></td>
-                    <td className="num"><strong>{money(t.d60Cents)}</strong></td><td className="num"><strong>{money(t.d90Cents)}</strong></td>
+                    {AGE_KEYS.map((k) => <td key={k} className="num"><strong>{money(ageCents(t, k))}</strong></td>)}
                     <td className="num"><strong>{money(t.creditCents)}</strong></td><td className="num"><strong>{money(t.netCents)}</strong></td>
                   </tr>
                 </tbody>
               </table>
             </div>
           </div>
-          <p className="muted small">Each invoice is aged against its own due date. Credit is money on account and credit notes not yet put against an invoice; net owed matches each customer's account balance.</p>
+          <p className="muted small">Each invoice is aged by days past its own due date, as QuickBooks does. Payments count on the day they were paid (a driver's collection on the day of the delivery).
+            Credit is money on account and credit notes not yet put against an invoice; net owed is each customer's balance {owed.live ? 'today' : `at the end of ${day(owed.asOf)}`}.</p>
         </>
       );
     }
@@ -920,15 +985,15 @@ export default function Reports() {
     return (
       <>
         {tiles}
-        {list.length === 0 ? <div className="panel"><p className="muted" style={{ margin: 0 }}>Nothing {age === 'current' ? 'not yet due' : label.toLowerCase() + ' late'}.</p></div> : (
+        {list.length === 0 ? <div className="panel"><p className="muted" style={{ margin: 0 }}>Nothing {age === 'current' ? 'current' : `${label} days past due`}.</p></div> : (
           <div className="panel" style={{ padding: 0 }}>
             <div className="panel-pad">
-              <h2 className="side-h" style={{ margin: 0 }}>{label}{age === 'current' ? '' : ' late'}: {money(sumOf(list))}</h2>
-              <div className="muted small">{list.length} invoice{list.length === 1 ? '' : 's'}, {groups.length} customer{groups.length === 1 ? '' : 's'}, biggest first. As of {day(owed.asOf)}.</div>
+              <h2 className="side-h" style={{ margin: 0 }}>{label}{age === 'current' ? '' : ' days past due'}: {money(sumOf(list))}</h2>
+              <div className="muted small">{list.length} invoice{list.length === 1 ? '' : 's'}, {groups.length} customer{groups.length === 1 ? '' : 's'}, biggest first. As at {day(owed.asOf)}.</div>
             </div>
             <div className="table-scroll">
               <table className="report-table">
-                <thead><tr><th>Invoice</th><th>Date</th><th>Due</th><th className="num">Days late</th><th className="num">Total</th><th className="num">Paid</th><th className="num">Owed</th></tr></thead>
+                <thead><tr><th>Invoice</th><th>Date</th><th>Due</th><th className="num">Days past due</th><th className="num">Total</th><th className="num">Paid</th><th className="num">Open balance</th></tr></thead>
                 <tbody>
                   {groups.map((g) => (
                     <Fragment key={g.customerId}>
@@ -939,7 +1004,8 @@ export default function Reports() {
                       </tr>
                       {g.rows.map((i) => (
                         <tr key={i.invoiceId}>
-                          <td><Link to={`/invoices/${i.invoiceId}`}>{i.number}</Link>{i.openingBalance && <span className="muted small"> · from QuickBooks</span>}</td>
+                          <td><Link to={`/invoices/${i.invoiceId}`}>{i.number}</Link>{i.openingBalance && <span className="muted small"> · from QuickBooks</span>}
+                            {i.voidedSince && <span className="muted small"> · voided since</span>}</td>
                           <td className="small">{day(i.invoiceDate)} {i.invoiceDate.slice(0, 4)}</td>
                           <td className="small">{i.dueDate ? `${day(i.dueDate)} ${i.dueDate.slice(0, 4)}` : '—'}</td>
                           <td className="num">{i.daysLate > 0 ? i.daysLate : '—'}</td>
@@ -1176,6 +1242,7 @@ export default function Reports() {
           <h1>Reports</h1>
           <p className="subtitle" style={{ marginBottom: 0 }}>
             {tab === 'eod' ? <>One day: sales, money collected, rounds and orders.</>
+              : tab === 'owed' ? <>What customers owed {asAt ? <>at the end of {day(asAt)} {asAt.slice(0, 4)}</> : 'today'}, by how far past due.</>
               : !periodMatters ? 'As of today.'
               : tab === 'bottles' ? <>From rounds dated {range.label === 'all time' ? 'at any time' : `in ${range.label}`}, and where the bottles are today.</>
                 : tab === 'production' ? <>Production runs dated {range.label === 'all time' ? 'at any time' : `in ${range.label}`}.</>
@@ -1194,6 +1261,15 @@ export default function Reports() {
           {tab === 'payments' && (
             <button className="secondary" onClick={() => { setError(null); openPdf(`/api/reports/payments.pdf?${qs}`).catch((e) => setError(e.message)); }}>
               Open PDF</button>
+          )}
+          {tab === 'owed' && (
+            <button className="secondary" onClick={() => {
+              setError(null);
+              const q2 = new URLSearchParams();
+              if (asAt) q2.set('asAt', asAt);
+              if (age !== 'all') q2.set('age', age);
+              openPdf(`/api/reports/aging.pdf${q2.toString() ? `?${q2}` : ''}`).catch((e) => setError(e.message));
+            }}>Open PDF</button>
           )}
           {tab === 'complimentary' && (
             <button className="secondary" onClick={() => { setError(null); openPdf(`/api/reports/complimentary.pdf?${qs}`).catch((e) => setError(e.message)); }}>
@@ -1221,6 +1297,28 @@ export default function Reports() {
           <label htmlFor="eod-day" className="visually-hidden">Day</label>
           <input id="eod-day" type="date" value={eodDay} max={todayInJamaica()} onChange={(e) => e.target.value && setEodDay(e.target.value)} />
           <span className="muted small">{day(eodDay)}</span>
+        </div>
+      )}
+      {tab === 'owed' && (
+        <div className="row" style={{ marginBottom: 10, alignItems: 'center', gap: 8 }}>
+          <div className="pills" role="group" aria-label="As at" style={{ margin: 0 }}>
+            <button type="button" className={`pill${!asAt ? ' active' : ''}`} aria-pressed={!asAt} onClick={() => setAsAt('')}>Today</button>
+            {(() => {
+              // Month ends are the days most often asked for.
+              const [y, m] = todayInJamaica().split('-').map(Number);
+              const lastOf = (yy: number, mm: number) => new Date(Date.UTC(yy, mm, 0)).toISOString().slice(0, 10);
+              const ends = [lastOf(y, m - 1), lastOf(m - 1 > 0 ? y : y - 1, m - 1 > 0 ? m - 2 : 11)]
+                .filter((d) => !owed?.earliest || d >= owed.earliest);
+              return ends.map((d) => (
+                <button key={d} type="button" className={`pill${asAt === d ? ' active' : ''}`} aria-pressed={asAt === d} onClick={() => setAsAt(d)}>
+                  End of {new Date(`${d}T12:00:00Z`).toLocaleDateString('en-GB', { month: 'short', timeZone: 'UTC' })}</button>
+              ));
+            })()}
+          </div>
+          <label htmlFor="owed-asat" className="small muted">As at</label>
+          <input id="owed-asat" type="date" value={asAt || todayInJamaica()} max={todayInJamaica()} min={owed?.earliest ?? undefined}
+                 onChange={(e) => e.target.value && setAsAt(e.target.value)} />
+          {owed?.earliest && <span className="muted small">The app's figures start {day(owed.earliest)} {owed.earliest.slice(0, 4)} (QuickBooks before that).</span>}
         </div>
       )}
       {periodMatters && period === 'custom' && (

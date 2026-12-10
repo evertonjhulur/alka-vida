@@ -46,6 +46,7 @@ import * as complimentary from './services/complimentary.ts';
 import { renderComplimentaryPdf } from './services/complimentarypdf.ts';
 import { paymentsReport } from './services/paymentsreport.ts';
 import { renderPaymentsPdf } from './services/paymentspdf.ts';
+import { renderAgingPdf } from './services/agingpdf.ts';
 import * as quotations from './services/quotations.ts';
 import * as catalog from './services/catalog.ts';
 import * as audits from './services/audits.ts';
@@ -2228,8 +2229,19 @@ export async function buildServer(db: Db) {
     async () => reports.dashboard(db));
 
   // The aged schedule behind the dashboard's Money owed figures (27 Oct 2026).
+  // As at any day (10 Dec 2026): ?asAt=yyyy-mm-dd, today when left out.
   app.get('/api/reports/aging', { preHandler: allow('admin', 'user') },
-    async () => reports.agingSchedule(db));
+    async (req) => reports.agingSchedule(db, (req.query as { asAt?: string }).asAt || null));
+  app.get('/api/reports/aging.pdf', { preHandler: allow('admin', 'user') },
+    async (req, reply) => {
+      const q = req.query as { asAt?: string; age?: string };
+      const age = (['current', 'd30', 'd60', 'd90', 'd91'] as const).find((a) => a === q.age) ?? 'all';
+      const doc = await renderAgingPdf(db, q.asAt || null, age);
+      return reply
+        .header('content-type', 'application/pdf')
+        .header('content-disposition', `inline; filename="${doc.filename}"`)
+        .send(doc.pdf);
+    });
 
   app.get('/api/reports/receivables', { preHandler: allow('admin', 'user') },
     async () => reports.receivablesSummary(db));

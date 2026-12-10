@@ -12,6 +12,7 @@ import { num } from './core.ts';
 import { poolFigures } from './bottles.ts';
 import { pendingDeliveries } from './cycles.ts';
 import { complimentaryReport } from './complimentary.ts';
+import { methodWords, paymentsReport } from './paymentsreport.ts';
 
 export interface DiscountTotals {
   from: string | null;
@@ -135,7 +136,7 @@ export async function dashboard(db: Db) {
    * date, so terms agreed per customer are respected.
    */
   const aging = await db.one<{
-    current: string; d30: string; d60: string; d90: string; total: string;
+    current: string; d30: string; d60: string; d90: string; d91: string; total: string;
   }>(
     `SELECT
        COALESCE(SUM(balance_cents) FILTER (
@@ -145,7 +146,9 @@ export async function dashboard(db: Db) {
        COALESCE(SUM(balance_cents) FILTER (
          WHERE business_today() - due_date BETWEEN 31 AND 60), 0)::text AS d60,
        COALESCE(SUM(balance_cents) FILTER (
-         WHERE business_today() - due_date > 60), 0)::text AS d90,
+         WHERE business_today() - due_date BETWEEN 61 AND 90), 0)::text AS d90,
+       COALESCE(SUM(balance_cents) FILTER (
+         WHERE business_today() - due_date > 90), 0)::text AS d91,
        COALESCE(SUM(balance_cents), 0)::text AS total
      FROM invoice_ledger WHERE balance_cents > 0 AND status <> 'Cancelled' AND NOT is_credit_note`,
   );
@@ -225,6 +228,7 @@ export async function dashboard(db: Db) {
       d30Cents: num(aging.d30),
       d60Cents: num(aging.d60),
       d90Cents: num(aging.d90),
+      d91Cents: num(aging.d91),
       totalCents: num(aging.total),
     },
     debtors,
@@ -379,6 +383,19 @@ export async function salesReport(db: Db, from?: string | null, to?: string | nu
   // Complimentary water (24 Nov 2026): not a sale, shown beside sales.
   const comp = await complimentaryReport(db, from, to);
 
+  // Money collected in the period, by payment type (Everton, 10 Dec 2026).
+  // The same figures as Reports > Payments: a driver's collection counts on
+  // the day of the delivery; opening credits, rounding and reversed pairs are
+  // left out; money still with drivers on unsettled rounds is shown apart.
+  const pr = await paymentsReport(db, from ?? null, to ?? null);
+  const collected = {
+    moneyCents: pr.totals.moneyCents,
+    payments: pr.totals.count,
+    byMethod: pr.byMethod.map((m) => ({ method: m.method, label: methodWords(m.method), count: m.count, cents: m.cents, money: m.money })),
+    withDriversCents: pr.unsettled.reduce((a, u) => a + u.cents, 0),
+    withDriversRounds: pr.unsettled.length,
+  };
+
   return {
     from: from ?? null,
     to: to ?? null,
@@ -412,6 +429,7 @@ export async function salesReport(db: Db, from?: string | null, to?: string | nu
       customerId: r.customer_id, name: r.name, invoices: num(r.invoices), cents: num(r.cents),
     })),
     bottles: { out: num(bottles.out), back: num(bottles.back), lost: num(bottles.lost) },
+    collected,
   };
 }
 
@@ -704,77 +722,7 @@ export function paymentMethodLabel(
 }
 
 /* ------------------------------------------------------------------ */
-/* Aged receivables schedule (Everton, 27 Oct 2026)                     */
+/* Aged receivables schedule: now in aging.ts (as at any day, 10 Dec 2026) */
 /* ------------------------------------------------------------------ */
 
-export type AgeBucket = 'current' | 'd30' | 'd60' | 'd90';
-
-/**
- * The schedule behind the dashboard's Money owed figures: every open invoice
- * (not voided, not a credit note), with its age judged against its OWN due
- * date - the same buckets the dashboard shows - and per customer the bucket
- * totals, any credit not yet applied (money on account, credit notes), and
- * the net they owe, which matches their account balance.
- */
-export async function agingSchedule(db: Db) {
-  const rows = await db.query<Record<string, unknown>>(
-    `SELECT l.invoice_id, l.invoice_number, l.customer_id, c.name AS customer, c.active, c.phone,
-            l.invoice_date::text AS invoice_date, l.due_date::text AS due_date,
-            l.grand_total_cents, l.amount_paid_cents, l.balance_cents, i.is_opening_balance,
-            GREATEST(business_today() - l.due_date, 0) AS days_late,
-            CASE WHEN l.due_date IS NULL OR business_today() - l.due_date <= 0 THEN 'current'
-                 WHEN business_today() - l.due_date <= 30 THEN 'd30'
-                 WHEN business_today() - l.due_date <= 60 THEN 'd60'
-                 ELSE 'd90' END AS bucket
-     FROM invoice_ledger l
-     JOIN invoices i ON i.id = l.invoice_id
-     JOIN customers c ON c.id = l.customer_id
-     WHERE l.balance_cents > 0 AND l.status <> 'Cancelled' AND NOT l.is_credit_note
-     ORDER BY c.name, l.due_date NULLS LAST, l.invoice_number`);
-  const invoices = rows.map((r) => ({
-    invoiceId: r.invoice_id as string, number: r.invoice_number as string,
-    customerId: r.customer_id as string, customer: r.customer as string,
-    invoiceDate: r.invoice_date as string, dueDate: (r.due_date as string) ?? null,
-    daysLate: r.due_date ? num(r.days_late) : 0, bucket: r.bucket as AgeBucket,
-    totalCents: num(r.grand_total_cents), paidCents: num(r.amount_paid_cents), balanceCents: num(r.balance_cents),
-    openingBalance: !!r.is_opening_balance,
-  }));
-
-  // Net per customer (their account balance) for everyone with something open or a credit.
-  const nets = await db.query<{ customer_id: string; name: string; active: boolean; phone: string | null; balance_cents: string }>(
-    `SELECT b.customer_id, c.name, c.active, c.phone, b.balance_cents::text AS balance_cents
-     FROM customer_balances b JOIN customers c ON c.id = b.customer_id
-     WHERE b.balance_cents <> 0
-        OR EXISTS (SELECT 1 FROM invoice_ledger l WHERE l.customer_id = b.customer_id
-                     AND l.balance_cents > 0 AND l.status <> 'Cancelled' AND NOT l.is_credit_note)`);
-  const zero = () => ({ current: 0, d30: 0, d60: 0, d90: 0 });
-  const customers = nets.map((n) => {
-    const mine = invoices.filter((i) => i.customerId === n.customer_id);
-    const b = zero();
-    for (const i of mine) b[i.bucket] += i.balanceCents;
-    const open = b.current + b.d30 + b.d60 + b.d90;
-    const net = num(n.balance_cents);
-    return {
-      customerId: n.customer_id, name: n.name, active: !!n.active, phone: n.phone,
-      currentCents: b.current, d30Cents: b.d30, d60Cents: b.d60, d90Cents: b.d90,
-      openCents: open,
-      /** Credit not yet put against an invoice (money on account, credit notes): negative. */
-      creditCents: net - open,
-      netCents: net,
-      invoices: mine.length,
-      oldestDaysLate: mine.reduce((m, i) => Math.max(m, i.daysLate), 0),
-    };
-  }).sort((a, z) => z.oldestDaysLate - a.oldestDaysLate || z.openCents - a.openCents || a.name.localeCompare(z.name));
-
-  const sum = (f: (c: typeof customers[number]) => number) => customers.reduce((a, c) => a + f(c), 0);
-  return {
-    asOf: (await db.one<{ d: string }>(`SELECT business_today()::text AS d`)).d,
-    totals: {
-      currentCents: sum((c) => c.currentCents), d30Cents: sum((c) => c.d30Cents),
-      d60Cents: sum((c) => c.d60Cents), d90Cents: sum((c) => c.d90Cents),
-      openCents: sum((c) => c.openCents), creditCents: sum((c) => c.creditCents), netCents: sum((c) => c.netCents),
-    },
-    customers,
-    invoices,
-  };
-}
+export { agingSchedule, type AgeBucket } from './aging.ts';

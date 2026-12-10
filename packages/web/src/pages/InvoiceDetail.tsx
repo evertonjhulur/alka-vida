@@ -50,6 +50,8 @@ interface EditRow {
   /** Kept as it was on a complimentary line (24 Nov 2026). */
   comp?: { complimentary: true; compKind: string | null; compReason: string | null;
     valuePerCaseCents: number | null; valuePerBottleCents: number | null };
+  /** As it was when the panel opened: lets an unticked line be ticked again (9 Dec 2026). */
+  origComp?: EditRow['comp'];
 }
 interface Payment {
   id: string; amount_cents: number; payment_date: string; method: string;
@@ -118,6 +120,8 @@ const qtyText = (l: Line) => (l.is_charge ? unitCount(Number(l.loose_bottles), l
   : `${l.loose_bottles} ${Number(l.loose_bottles) === 1 ? 'bottle' : 'bottles'}`);
 const unitPrice = (l: Line) => (Number(l.bottles_per_case) > 0
   ? Number(l.price_per_case_cents) : Number(l.price_per_bottle_cents));
+/** What a complimentary line in the edit panel is worth each (9 Dec 2026). */
+const compValue = (r: EditRow) => Number((r.bpc > 0 ? r.origComp?.valuePerCaseCents : r.origComp?.valuePerBottleCents) ?? 0);
 
 function daysUntil(iso: string | null): number | null {
   if (!iso) return null;
@@ -199,10 +203,13 @@ export default function InvoiceDetail({ session }: { session: Session }) {
             price: (unitPrice(l) / 100).toFixed(2),
             perCase: Number(l.price_per_case_cents), perBottle: Number(l.price_per_bottle_cents),
             orderId: l.order_id ?? null, deliveredOn: l.delivered_on ? date(l.delivered_on) : null, reference: l.reference ?? null,
-            ...(l.complimentary ? { comp: {
-              complimentary: true, compKind: l.comp_kind ?? null, compReason: l.comp_reason ?? null,
-              valuePerCaseCents: l.value_per_case_cents ?? null, valuePerBottleCents: l.value_per_bottle_cents ?? null,
-            } } : {}),
+            ...(l.complimentary ? (() => {
+              const comp = {
+                complimentary: true as const, compKind: l.comp_kind ?? null, compReason: l.comp_reason ?? null,
+                valuePerCaseCents: l.value_per_case_cents ?? null, valuePerBottleCents: l.value_per_bottle_cents ?? null,
+              };
+              return { comp, origComp: comp };
+            })() : {}),
           };
         }),
       });
@@ -306,9 +313,10 @@ export default function InvoiceDetail({ session }: { session: Session }) {
       const wasAs = fixed > 0 ? '$' : '%';
       const lines = edit.rows.map(rowLine);
       const original = i.lines.map((l) => JSON.stringify([l.product_id,
-        Number(l.bottles_per_case) > 0 ? Number(l.cases) : Number(l.loose_bottles), unitPrice(l)]));
+        Number(l.bottles_per_case) > 0 ? Number(l.cases) : Number(l.loose_bottles), unitPrice(l), !!l.complimentary]));
       const now = lines.map((l, n) => JSON.stringify([l.productId,
-        edit.rows[n].bpc > 0 ? l.cases : l.looseBottles, edit.rows[n].bpc > 0 ? l.pricePerCaseCents : l.pricePerBottleCents]));
+        edit.rows[n].bpc > 0 ? l.cases : l.looseBottles, edit.rows[n].bpc > 0 ? l.pricePerCaseCents : l.pricePerBottleCents,
+        !!edit.rows[n].comp]));
       if (JSON.stringify(original) !== JSON.stringify(now)) body.lines = lines;
       if (edit.discount !== wasDiscount || edit.as !== wasAs || edit.gct !== !i.gct_exempt || body.lines) {
         body.discountPercent = edit.as === '%' ? Number(edit.discount) || 0 : 0;
@@ -317,9 +325,13 @@ export default function InvoiceDetail({ session }: { session: Session }) {
       }
     }
     if (Object.keys(body).length === 1) return 'Nothing was changed.';
-    const r = await api.patch<{ creditNoteId: string | null }>(`/api/invoices/${i.invoiceId}`, body);
+    const r = await api.patch<{ creditNoteId: string | null;
+      chargedOnOrders?: Array<{ orderNumber: string; product: string; units: number; alsoOn: string[] }> }>(`/api/invoices/${i.invoiceId}`, body);
+    const charged = r.chargedOnOrders ?? [];
     return 'Invoice changed. The change is recorded against your name.'
-      + (r.creditNoteId ? ' It is now below what was paid, so a credit note was raised for the difference.' : '');
+      + (r.creditNoteId ? ' It is now below what was paid, so a credit note was raised for the difference.' : '')
+      + (charged.length ? ` ${charged.map((c) => `${c.orderNumber}'s ${c.product.replace(/^Alka Vida\s+/i, '')}`).join(', ')} ${charged.length === 1 ? 'is' : 'are'} now charged on the order too, and no longer complimentary on the Complimentary report or the customer's allowance.`
+        + charged.filter((c) => c.alsoOn.length).map((c) => ` ${c.orderNumber} still shows complimentary on ${c.alsoOn.join(', ')}: untick it there too.`).join('') : '');
   }, 'Could not change the invoice');
 
   const addRow = (productId: string) => {
@@ -598,16 +610,31 @@ export default function InvoiceDetail({ session }: { session: Session }) {
                   <tbody>
                     {edit.rows.map((r) => (
                       <tr key={r.key}>
-                        <td>{r.name}{r.deliveredOn && <div className="muted small">{day(r.deliveredOn)}{r.reference ? ` · ${r.reference}` : ''}</div>}</td>
+                        <td>{r.name}{r.deliveredOn && <div className="muted small">{day(r.deliveredOn)}{r.reference ? ` · ${r.reference}` : ''}</div>}
+                          {r.origComp && (
+                            <label className="check small" style={{ marginTop: 4 }}>
+                              <input type="checkbox" checked={!!r.comp} aria-label={`${r.name} is complimentary`}
+                                     onChange={(e) => setRow(r.key, e.target.checked
+                                       ? { comp: r.origComp, price: '0.00' }
+                                       : { comp: undefined, price: (compValue(r) / 100).toFixed(2) })} />
+                              Complimentary{r.origComp.compKind === 'Allowance' ? ' (from their allowance)' : ''}
+                            </label>
+                          )}</td>
                         <td style={{ whiteSpace: 'nowrap' }}>
                           <input type="number" min="0" step="1" style={{ width: 80 }} aria-label={`Quantity of ${r.name}`}
                                  value={r.qty} onChange={(e) => setRow(r.key, { qty: e.target.value })} />
                           <span className="muted small"> {r.isCharge ? unitWord({ is_charge: true, charge_unit: r.unit }, Number(r.qty)) : r.bpc > 0 ? 'cases' : 'bottles'}</span>
                         </td>
                         <td style={{ whiteSpace: 'nowrap' }}>
-                          <input inputMode="decimal" style={{ width: 100 }} aria-label={`Price of ${r.name}`}
-                                 value={r.price} onChange={(e) => setRow(r.key, { price: e.target.value })} />
-                          <span className="muted small"> per {r.bpc > 0 ? 'case' : 'bottle'}</span>
+                          {r.comp ? (
+                            <span className="muted small">no charge · worth {money(compValue(r))} per {r.bpc > 0 ? 'case' : 'bottle'}</span>
+                          ) : (
+                            <>
+                              <input inputMode="decimal" style={{ width: 100 }} aria-label={`Price of ${r.name}`}
+                                     value={r.price} onChange={(e) => setRow(r.key, { price: e.target.value })} />
+                              <span className="muted small"> per {r.bpc > 0 ? 'case' : 'bottle'}</span>
+                            </>
+                          )}
                         </td>
                         <td className="num">{money(Math.max(0, Math.round(Number(r.qty) || 0)) * Math.max(0, toCents(r.price)))}</td>
                         <td>
@@ -620,6 +647,22 @@ export default function InvoiceDetail({ session }: { session: Session }) {
                   </tbody>
                 </table>
               </div>
+              {(() => {
+                const unticked = edit.rows.filter((r) => r.origComp && !r.comp);
+                if (!unticked.length) return null;
+                // A line names its order only on an invoice of several; otherwise it is the invoice's one order.
+                const orderOf = (r: EditRow) => (r.orderId ? i.orders?.find((o) => o.id === r.orderId)
+                  : i.orders?.length === 1 ? i.orders[0] : undefined)?.order_number;
+                const orders = [...new Set(unticked.map(orderOf).filter(Boolean))];
+                return (
+                  <div className="notice warn small" style={{ marginTop: 8 }}>
+                    {unticked.map((r) => r.name.replace(/^Alka Vida\s+/i, '')).join(', ')} will be charged at the price shown
+                    {orders.length ? <>, and {orders.join(', ')} {orders.length === 1 ? 'is' : 'are'} corrected to match</> : ''}.
+                    {' '}{unticked.length === 1 ? 'It comes' : 'They come'} off the Complimentary report
+                    {unticked.some((r) => r.origComp?.compKind === 'Allowance') ? ' and no longer count against their allowance' : ''}.
+                  </div>
+                );
+              })()}
               <div className="row" style={{ marginTop: 8, alignItems: 'flex-end' }}>
                 <div className="field"><label htmlFor="e-add">Add a product</label>
                   <select id="e-add" value={edit.add} onChange={(e) => addRow(e.target.value)}>

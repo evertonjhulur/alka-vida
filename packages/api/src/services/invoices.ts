@@ -263,9 +263,18 @@ export async function editInvoice(
      */
     openingAmountCents?: Cents; openingReference?: string | null;
   },
-): Promise<{ invoice: InvoiceLedgerRow; creditNoteId: string | null }> {
+): Promise<{ invoice: InvoiceLedgerRow; creditNoteId: string | null; chargedOnOrders: Array<{ orderNumber: string; product: string; units: number; alsoOn: string[] }> }> {
   requireRole(actor, 'admin');
-  return db.tx((t) => editInvoiceIn(t, actor, invoiceId, changes));
+  return db.tx(async (t) => {
+    // Complimentary lines unticked here are charged on their orders too
+    // (9 Dec 2026), so the Complimentary report and allowances follow.
+    const { invoiceLineSnapshot, chargeUntickedOnOrders } = await import('./invoicecomp.ts');
+    const before = changes.lines ? await invoiceLineSnapshot(t, invoiceId) : [];
+    const r = await editInvoiceIn(t, actor, invoiceId, changes);
+    const chargedOnOrders = changes.lines
+      ? await chargeUntickedOnOrders(t, actor, invoiceId, before, changes.reason ?? null) : [];
+    return { ...r, chargedOnOrders };
+  });
 }
 
 /**
