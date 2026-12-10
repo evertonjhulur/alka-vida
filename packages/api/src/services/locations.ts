@@ -19,7 +19,7 @@ import type { Actor } from './core.ts';
 import { audit, getSetting, requireRole } from './core.ts';
 import { approximatePinsForSheet } from './approxpins.ts';
 import {
-  RuleViolation, haversineKm, inJamaica, orderStops, parseLatLng, tourKm, type LatLng,
+  RuleViolation, composeAddress, haversineKm, inJamaica, orderStops, parseLatLng, tourKm, type LatLng,
 } from '@alka/shared';
 
 const ORS_URL = 'https://api.openrouteservice.org/optimization';
@@ -77,6 +77,16 @@ export interface PinInput {
   text?: string;
   accuracyM?: number | null;
   source?: PinSource;
+  /**
+   * The address that came with a search the office accepted (10 Dec 2026):
+   * written onto the same address as the pin, so the boxes are filled too.
+   */
+  address?: { addressLine1?: string | null; addressLine2?: string | null; city?: string | null; parish?: string | null } | null;
+  /**
+   * From the customer and address forms: a searched pin goes on only where
+   * no person has placed one (none yet, or Google's approximate one).
+   */
+  keepPersonPin?: boolean;
 }
 
 async function writePin(
@@ -104,7 +114,7 @@ async function writePin(
 /** The office places or clears a pin (or pastes a link). */
 export async function setCustomerPin(
   db: Db, actor: Actor, customerId: string, input: PinInput & { clear?: boolean },
-): Promise<{ lat: number | null; lng: number | null }> {
+): Promise<{ lat: number | null; lng: number | null; kept: boolean }> {
   requireRole(actor, 'admin', 'user');
   const addressId = input.addressId || null;
   let p: LatLng | null = null;
@@ -114,12 +124,47 @@ export async function setCustomerPin(
     else { p = checkPoint(input); source = input.source === 'Driver' ? 'Driver' : 'Office'; }
   }
   const acc = input.accuracyM == null ? null : Math.max(0, Math.round(Number(input.accuracyM) || 0));
+  const clean = (v: unknown) => { const x = String(v ?? '').replace(/\s+/g, ' ').trim(); return x || null; };
+  const addr = !input.clear && input.address ? {
+    addressLine1: clean(input.address.addressLine1), addressLine2: clean(input.address.addressLine2),
+    city: clean(input.address.city), parish: clean(input.address.parish),
+  } : null;
+  if (addr && !addr.addressLine1) throw new RuleViolation('the address needs at least its first line');
+  let kept = false;
   await db.tx(async (t) => {
-    await writePin(t, customerId, addressId, p, acc, source, actor.name);
-    await audit(t, actor, 'update', 'Customer', customerId, 'map pin',
-      { addressId, pin: p, source, cleared: !!input.clear });
+    if (input.keepPersonPin && p) {
+      const cur = addressId
+        ? await t.maybeOne<{ customer_id: string; location_source: string | null; lat: number | null }>(
+          `SELECT customer_id, location_source, lat FROM customer_addresses WHERE id = $1`, [addressId])
+        : await t.maybeOne<{ location_source: string | null; lat: number | null }>(
+          `SELECT location_source, lat FROM customers WHERE id = $1`, [customerId]);
+      kept = !!cur && cur.lat != null && cur.location_source !== 'Approximate';
+    }
+    if (!kept) {
+      await writePin(t, customerId, addressId, p, acc, source, actor.name);
+      await audit(t, actor, 'update', 'Customer', customerId, 'map pin',
+        { addressId, pin: p, source, cleared: !!input.clear });
+    }
+    if (addr && !kept) {
+      if (addressId) {
+        const before = await t.one<Record<string, unknown>>(
+          `SELECT address_line1, address_line2, city, parish FROM customer_addresses WHERE id = $1`, [addressId]);
+        await t.query(
+          `UPDATE customer_addresses SET address_line1 = $2, address_line2 = $3, city = $4, parish = $5 WHERE id = $1`,
+          [addressId, addr.addressLine1, addr.addressLine2, addr.city, addr.parish]);
+        await audit(t, actor, 'update', 'CustomerAddress', addressId, 'address from the map search', { before, after: addr });
+      } else {
+        const before = await t.one<Record<string, unknown>>(
+          `SELECT address_line1, address_line2, city, parish, delivery_address FROM customers WHERE id = $1`, [customerId]);
+        await t.query(
+          `UPDATE customers SET address_line1 = $2, address_line2 = $3, city = $4, parish = $5, delivery_address = $6,
+                  updated_at = now() WHERE id = $1`,
+          [customerId, addr.addressLine1, addr.addressLine2, addr.city, addr.parish, composeAddress(addr)]);
+        await audit(t, actor, 'update', 'Customer', customerId, 'address from the map search', { before, after: addr });
+      }
+    }
   });
-  return { lat: p?.lat ?? null, lng: p?.lng ?? null };
+  return { lat: p?.lat ?? null, lng: p?.lng ?? null, kept };
 }
 
 /**
@@ -158,11 +203,13 @@ export async function customerPins(db: Queryable, customerId: string) {
   const main = await db.maybeOne<Record<string, unknown>>(
     `SELECT NULL::uuid AS address_id, 'Main address' AS label,
             concat_ws(', ', NULLIF(address_line1, ''), NULLIF(address_line2, ''), NULLIF(city, ''), NULLIF(parish, '')) AS address,
+            address_line1, address_line2, city, parish,
             delivery_address, lat, lng, location_accuracy_m, location_source, location_set_at, location_set_by
      FROM customers WHERE id = $1`, [customerId]);
   const extra = await db.query<Record<string, unknown>>(
     `SELECT id AS address_id, label,
             concat_ws(', ', NULLIF(address_line1, ''), NULLIF(address_line2, ''), NULLIF(city, ''), NULLIF(parish, '')) AS address,
+            address_line1, address_line2, city, parish,
             NULL AS delivery_address, lat, lng, location_accuracy_m, location_source, location_set_at, location_set_by
      FROM customer_addresses WHERE customer_id = $1 AND active AND is_delivery
      ORDER BY created_at`, [customerId]);

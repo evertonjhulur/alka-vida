@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 import { api } from '../lib/api';
 import { when } from '../lib/format';
 import MapView, { type LatLng } from './MapView';
-import PlaceSearch from './PlaceSearch';
+import PlaceSearch, { addressFromPlace, type AddressBoxes } from './PlaceSearch';
+import { PARISHES } from './CustomerForm';
 
 /**
  * Map pins on a customer's delivery addresses (23 Oct 2026). One pin per
@@ -13,6 +14,7 @@ import PlaceSearch from './PlaceSearch';
 
 interface Pin {
   address_id: string | null; label: string; address: string | null;
+  address_line1?: string | null; address_line2?: string | null; city?: string | null; parish?: string | null;
   lat: number | null; lng: number | null; location_accuracy_m: number | null;
   location_source: 'Driver' | 'Office' | 'Link' | 'Customer' | 'Approximate' | null; location_set_at: string | null; location_set_by: string | null;
 }
@@ -29,8 +31,13 @@ function where(p: Pin): string {
   return `Placed on the map${who}${at}${acc}`;
 }
 
-function PinCard({ customerId, pin, onSaved }: { customerId: string; pin: Pin; onSaved: () => void }) {
+function PinCard({ customerId, pin, onSaved, onAddressChanged }: {
+  customerId: string; pin: Pin; onSaved: () => void; onAddressChanged?: () => void;
+}) {
   const [draft, setDraft] = useState<LatLng | null>(null);
+  /** The address from an accepted search, to save with the pin (10 Dec 2026). */
+  const [addr, setAddr] = useState<AddressBoxes | null>(null);
+  const [useAddr, setUseAddr] = useState(true);
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -40,7 +47,8 @@ function PinCard({ customerId, pin, onSaved }: { customerId: string; pin: Pin; o
     setBusy(true); setMsg(null);
     try {
       await api.put(`/api/customers/${customerId}/pin`, { addressId: pin.address_id, ...body });
-      setDraft(null); setText(''); setMsg({ ok: true, text: done }); onSaved();
+      setDraft(null); setAddr(null); setText(''); setMsg({ ok: true, text: done }); onSaved();
+      if (body.address) onAddressChanged?.();
     } catch (e) { setMsg({ ok: false, text: e instanceof Error ? e.message : 'Could not save the pin' }); }
     finally { setBusy(false); }
   };
@@ -63,16 +71,64 @@ function PinCard({ customerId, pin, onSaved }: { customerId: string; pin: Pin; o
       </div>
       <p style={{ margin: '4px 0 10px' }}>{pin.address || <span className="muted">No address typed</span>}</p>
       <div style={{ marginBottom: 10 }}>
-        <PlaceSearch id={`find-${pin.address_id ?? 'main'}`} onPick={(p) => { setMsg(null); setDraft({ lat: p.lat, lng: p.lng }); }} />
+        <PlaceSearch id={`find-${pin.address_id ?? 'main'}`} onPick={(p) => {
+          setMsg(null); setDraft({ lat: p.lat, lng: p.lng });
+          setAddr(addressFromPlace(p, { addressLine2: pin.address_line2 ?? '', city: pin.city ?? '', parish: pin.parish ?? '' }));
+          setUseAddr(true);
+        }} />
       </div>
+      {draft && addr && (
+        <div className="sub-panel" style={{ marginBottom: 10 }}>
+          <label className="check" style={{ marginBottom: 6 }}>
+            <input type="checkbox" checked={useAddr} onChange={(e) => setUseAddr(e.target.checked)} />
+            {pin.address ? 'Also replace the address with this one' : 'Also save this as the address'}
+          </label>
+          {useAddr && (
+            <>
+              <div className="row" style={{ gap: 8 }}>
+                <div className="field grow" style={{ margin: 0 }}>
+                  <label htmlFor={`pa1-${pin.address_id ?? 'main'}`}>Address</label>
+                  <input id={`pa1-${pin.address_id ?? 'main'}`} value={addr.addressLine1} onChange={(e) => setAddr({ ...addr, addressLine1: e.target.value })} />
+                </div>
+                <div className="field grow" style={{ margin: 0 }}>
+                  <label htmlFor={`pa2-${pin.address_id ?? 'main'}`}>Address line 2</label>
+                  <input id={`pa2-${pin.address_id ?? 'main'}`} value={addr.addressLine2} placeholder="Building, plaza, suite"
+                         onChange={(e) => setAddr({ ...addr, addressLine2: e.target.value })} />
+                </div>
+              </div>
+              <div className="row" style={{ gap: 8, marginTop: 6 }}>
+                <div className="field grow" style={{ margin: 0 }}>
+                  <label htmlFor={`pac-${pin.address_id ?? 'main'}`}>Town or district</label>
+                  <input id={`pac-${pin.address_id ?? 'main'}`} value={addr.city} onChange={(e) => setAddr({ ...addr, city: e.target.value })} />
+                </div>
+                <div className="field" style={{ margin: 0 }}>
+                  <label htmlFor={`pap-${pin.address_id ?? 'main'}`}>Parish</label>
+                  <select id={`pap-${pin.address_id ?? 'main'}`} value={addr.parish} onChange={(e) => setAddr({ ...addr, parish: e.target.value })}>
+                    <option value="">Choose…</option>
+                    {PARISHES.map((x) => <option key={x}>{x}</option>)}
+                  </select>
+                </div>
+              </div>
+              {pin.address && <p className="muted small" style={{ margin: '6px 0 0' }}>Now: {pin.address}</p>}
+            </>
+          )}
+        </div>
+      )}
       <MapView label={`Map for ${pin.label}`} pick={shown} onPick={setDraft} height={260} />
       <p className="muted small" style={{ margin: '6px 0 0' }}>
         {draft ? 'Not saved yet. ' : ''}{draft || !shown ? 'Click the map where the truck stops, or drag the pin.' : where(pin)}
       </p>
       {msg && <div className={`notice ${msg.ok ? 'ok' : 'error'} small`} style={{ marginTop: 8 }}>{msg.text}</div>}
       <div className="row" style={{ gap: 8, flexWrap: 'wrap', marginTop: 10 }}>
-        {draft && <button type="button" disabled={busy} onClick={() => save({ lat: draft.lat, lng: draft.lng }, 'Pin saved.')}>Save the pin</button>}
-        {draft && <button type="button" className="secondary" disabled={busy} onClick={() => setDraft(null)}>Undo</button>}
+        {draft && (
+          <button type="button" disabled={busy || (!!addr && useAddr && !addr.addressLine1.trim())}
+                  onClick={() => (addr && useAddr
+                    ? save({ lat: draft.lat, lng: draft.lng, address: addr }, 'Pin and address saved.')
+                    : save({ lat: draft.lat, lng: draft.lng }, 'Pin saved.'))}>
+            {addr && useAddr ? 'Save the pin and address' : 'Save the pin'}
+          </button>
+        )}
+        {draft && <button type="button" className="secondary" disabled={busy} onClick={() => { setDraft(null); setAddr(null); }}>Undo</button>}
         <button type="button" className="secondary" disabled={busy} onClick={here}>Use where I am now</button>
         {pin.lat != null && !draft && (
           <a className="button-link secondary" href={`https://www.google.com/maps?q=${pin.lat},${pin.lng}`} target="_blank" rel="noopener">Open in Google Maps</a>
@@ -93,10 +149,14 @@ function PinCard({ customerId, pin, onSaved }: { customerId: string; pin: Pin; o
   );
 }
 
-export default function LocationPinsPanel({ customerId }: { customerId: string }) {
+export default function LocationPinsPanel({ customerId, onAddressChanged, version = 0 }: {
+  customerId: string; onAddressChanged?: () => void;
+  /** Bumped when an address changes elsewhere on the page, so the cards show it. */
+  version?: number;
+}) {
   const [pins, setPins] = useState<Pin[] | null>(null);
   const load = () => api.get<Pin[]>(`/api/customers/${customerId}/pins`).then(setPins).catch(() => setPins([]));
-  useEffect(() => { void load(); }, [customerId]);
+  useEffect(() => { void load(); }, [customerId, version]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!pins) return null;
   return (
     <div>
@@ -105,7 +165,7 @@ export default function LocationPinsPanel({ customerId }: { customerId: string }
         Where the truck stops for each delivery address, so rounds can be sorted. The driver can also save it at the stop - that one is the most accurate.
       </p>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: 18 }}>
-        {pins.map((p) => <PinCard key={p.address_id ?? 'main'} customerId={customerId} pin={p} onSaved={load} />)}
+        {pins.map((p) => <PinCard key={p.address_id ?? 'main'} customerId={customerId} pin={p} onSaved={load} onAddressChanged={onAddressChanged} />)}
       </div>
     </div>
   );

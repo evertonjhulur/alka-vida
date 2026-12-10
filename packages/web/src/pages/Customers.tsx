@@ -100,6 +100,10 @@ export default function Customers({ session }: { session: Session }) {
     setError(null);
     try {
       const result = await api.post<{ id: string; warnings: string[] }>('/api/customers', formToPayload(v));
+      // The pin from an accepted address search (10 Dec 2026).
+      if (v.pickedPin) {
+        await api.put(`/api/customers/${result.id}/pin`, { lat: v.pickedPin.lat, lng: v.pickedPin.lng, keepPersonPin: true }).catch(() => {});
+      }
       setMsg(`${v.name} added.` + (result.warnings?.length ? ` ${result.warnings.join(' ')}` : ''));
       setShowForm(false);
       await load();

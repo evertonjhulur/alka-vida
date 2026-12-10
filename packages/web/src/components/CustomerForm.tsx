@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../lib/api';
+import PlaceSearch, { addressFromPlace } from './PlaceSearch';
 
 /**
  * Adding or editing a customer (Everton's revisions, 30 Sep 2026).
@@ -37,6 +38,8 @@ export interface CustomerFormValues {
   /** Copy addresses for emails, comma-separated (send screen, 28 Oct 2026). */
   ccEmails: string;
   addressLine1: string; addressLine2: string; city: string; parish: string;
+  /** Where an accepted address search put it (10 Dec 2026): saved as the main pin after the customer is saved. */
+  pickedPin?: { lat: number; lng: number } | null;
   /** Optional name for the main address, e.g. "Head office" (reminders, 25 Nov 2026). */
   addressLabel: string;
   deliveryAddress: string;
@@ -273,6 +276,11 @@ export default function CustomerForm({
               <input id="cf-alabel" value={f.addressLabel} placeholder="Head office, Home…" style={{ maxWidth: 320 }}
                      onChange={(e) => set('addressLabel', e.target.value)} />
               <div className="muted small" style={{ marginTop: 4 }}>Used in order reminders, e.g. "delivering to Head office, 12 Hope Road".</div>
+            </div>
+            <div style={{ marginBottom: 8 }}>
+              <PlaceSearch id="cf-find" label="Search for the address (fills the boxes below)"
+                           onPick={(p) => setF((x) => ({ ...x, ...addressFromPlace(p, x), pickedPin: { lat: p.lat, lng: p.lng } }))} />
+              {f.pickedPin && <div className="muted small" style={{ marginTop: 4 }}>The map pin is saved with it, unless one was already placed by hand or by the driver.</div>}
             </div>
             <div className="row">
               <div className="field grow">

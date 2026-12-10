@@ -3,6 +3,7 @@ import { api } from '../lib/api';
 import { money, toCents } from '../lib/format';
 import { ask } from './Dialog';
 import { PARISHES } from './CustomerForm';
+import PlaceSearch, { addressFromPlace } from './PlaceSearch';
 
 /**
  * The two panels under a customer's Details (Everton, 30 Sep 2026):
@@ -30,8 +31,10 @@ const BLANK_ADDR = {
 };
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
-export function AddressesPanel({ customerId }: { customerId: string }) {
+export function AddressesPanel({ customerId, onSaved }: { customerId: string; onSaved?: () => void }) {
   const [rows, setRows] = useState<Address[]>([]);
+  /** Where an accepted search put it (10 Dec 2026): saved as its pin unless a person already placed one. */
+  const [picked, setPicked] = useState<{ lat: number; lng: number } | null>(null);
   const [zones, setZones] = useState<Zone[]>([]);
   const [editing, setEditing] = useState<string | 'new' | null>(null);
   const [f, setF] = useState({ ...BLANK_ADDR });
@@ -45,7 +48,7 @@ export function AddressesPanel({ customerId }: { customerId: string }) {
   }, [customerId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const open = (a: Address | null) => {
-    setError(null);
+    setError(null); setPicked(null);
     setEditing(a ? a.id : 'new');
     setF(a ? {
       label: a.label, addressLine1: a.address_line1 ?? '', addressLine2: a.address_line2 ?? '',
@@ -63,10 +66,16 @@ export function AddressesPanel({ customerId }: { customerId: string }) {
     setBusy(true); setError(null);
     try {
       const body = { ...f, routeSequence: Number(f.routeSequence) || 0 };
-      if (editing === 'new') await api.post(`/api/customers/${customerId}/addresses`, body);
-      else await api.patch(`/api/customers/${customerId}/addresses/${editing}`, body);
-      setEditing(null);
+      const saved = editing === 'new'
+        ? await api.post<{ id: string }>(`/api/customers/${customerId}/addresses`, body)
+        : (await api.patch<{ id?: string }>(`/api/customers/${customerId}/addresses/${editing}`, body), { id: editing as string });
+      if (picked && f.isDelivery && saved?.id) {
+        await api.put(`/api/customers/${customerId}/pin`, { addressId: saved.id, lat: picked.lat, lng: picked.lng, keepPersonPin: true })
+          .catch(() => { /* the address is saved; the pin can be placed under Map pins */ });
+      }
+      setEditing(null); setPicked(null);
       await load();
+      onSaved?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save the address');
     } finally { setBusy(false); }
@@ -133,6 +142,11 @@ export function AddressesPanel({ customerId }: { customerId: string }) {
               <input type="checkbox" checked={f.isDelivery} onChange={(e) => setF({ ...f, isDelivery: e.target.checked })} />
               Delivery (can be chosen for an order)
             </label>
+          </div>
+          <div style={{ marginBottom: 8 }}>
+            <PlaceSearch id="ad-find" label="Search for the address (fills the boxes below)"
+                         onPick={(p) => { setF((x) => ({ ...x, ...addressFromPlace(p, x) })); setPicked({ lat: p.lat, lng: p.lng }); }} />
+            {picked && f.isDelivery && <div className="muted small" style={{ marginTop: 4 }}>The map pin is saved with it, unless one was already placed by hand or by the driver.</div>}
           </div>
           <div className="row">
             <div className="field grow">

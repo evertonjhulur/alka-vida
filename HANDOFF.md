@@ -4375,3 +4375,33 @@ payment type.
   web 19 pass; web typecheck and build clean. Checked on a local copy
   (desktop, phone, PDF).
 - Web build: dist/assets/index-DxmlNmKb.js and index-DNaWTwT-.css.
+
+## Address boxes filled from the map search (10 Dec 2026)
+
+Everton: "can we have the address fields populated if a search is accepted?
+right now is just the pin saved." (Customer › Details › Addresses › Map pins.)
+- web lib/placeAddress.ts addressFromPlace(place, keep): street on line 1; a
+  business/plaza/landmark name (the suggestion's main words, now passed as
+  PickedPlace.name) on line 2, or on line 1 when Google has no street; town;
+  parish. Line 2 is kept when the place has no name of its own.
+  PlaceSearch.tsx re-exports it.
+- Map pins (LocationPinsPanel): after a pick, an editable address box
+  pre-filled from the search with "Also save this as the address" / "Also
+  replace the address with this one" (ticked, shows "Now: ..."); the button
+  reads "Save the pin and address". Saving calls onAddressChanged so the
+  customer page re-reads the Details form (no stale address saved over it)
+  and the Other addresses panel; pins panel takes a `version` prop.
+- API locations.setCustomerPin: PinInput.address writes address_line1/2,
+  city, parish on the same address as the pin (main: delivery_address
+  composed too; audited with before/after); first line required.
+  PinInput.keepPersonPin: a pin is only written where there is none or an
+  Approximate one; returns kept. customerPins returns the address parts.
+- Customer form (Add customer, Details) and Other addresses form: a "Search
+  for the address (fills the boxes below)" box; the pick fills the boxes and
+  the pin is saved after the record (PUT /pin with keepPersonPin), delivery
+  addresses only for extra addresses. Shows nothing without
+  GOOGLE_MAPS_API_KEY, like the other search boxes.
+- Tests: pinaddress.test.ts (3, API), placeaddress.test.ts (3, web). API 861,
+  shared 80, web 22 pass; web typecheck and build clean. Checked on a local
+  copy with Google's answers simulated.
+- Web build: dist/assets/index-FwsyUhS_.js (css unchanged, index-DNaWTwT-.css).

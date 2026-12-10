@@ -10,9 +10,9 @@ import { api } from '../lib/api';
  * screen still works without it. The key stays on the server.
  */
 
-export interface PickedPlace {
-  lat: number; lng: number; address: string; line1: string; town: string; parish: string;
-}
+import type { PickedPlace } from '../lib/placeAddress';
+export { addressFromPlace, type AddressBoxes, type PickedPlace } from '../lib/placeAddress';
+
 interface Suggestion { id: string; main: string; secondary: string }
 
 let enabledOnce: Promise<boolean> | null = null;
@@ -69,7 +69,7 @@ export default function PlaceSearch({
       const words = [s.main, s.secondary].filter(Boolean).join(', ');
       chosen.current = words;
       setText(words);
-      onPick(p);
+      onPick({ ...p, name: s.main });
     } catch (e) {
       setNote(e instanceof Error ? e.message : 'That place could not be looked up.'); setOpen(true);
     } finally {

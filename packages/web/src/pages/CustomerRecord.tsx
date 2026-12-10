@@ -380,14 +380,17 @@ export default function CustomerRecord({ session }: { session: Session }) {
   }, []);
 
   /** The editable record, read fresh each time the Details tab is opened. */
+  const readForm = () => api.get<Record<string, unknown>>(`/api/customers/${customerId}`).then((c) => {
+    setForm(customerToForm(c));
+    setFormLoaded(true);
+  }).catch((e) => setError(e instanceof Error ? e.message : 'Could not load the details'));
   useEffect(() => {
     if (tab !== 'details') return;
     setFormLoaded(false);
-    api.get<Record<string, unknown>>(`/api/customers/${customerId}`).then((c) => {
-      setForm(customerToForm(c));
-      setFormLoaded(true);
-    }).catch((e) => setError(e instanceof Error ? e.message : 'Could not load the details'));
-  }, [tab, customerId]);
+    void readForm();
+  }, [tab, customerId]); // eslint-disable-line react-hooks/exhaustive-deps
+  /** An address filled from the map search (10 Dec 2026): show it everywhere on the page. */
+  const [addrVersion, setAddrVersion] = useState(0);
 
   /** A credit note's unused credit put on one of their open invoices (4 Nov 2026). */
   const [creditFor, setCreditFor] = useState<{ key: string; invoiceId: string } | null>(null);
@@ -505,7 +508,11 @@ export default function CustomerRecord({ session }: { session: Session }) {
   async function saveDetails(v: CustomerFormValues) {
     await run(async () => {
       const result = await api.patch<{ warnings: string[] }>(`/api/customers/${customerId}`, formToPayload(v));
-      setForm(v);
+      // The pin from an accepted address search (10 Dec 2026), unless a person already placed one.
+      if (v.pickedPin) {
+        await api.put(`/api/customers/${customerId}/pin`, { lat: v.pickedPin.lat, lng: v.pickedPin.lng, keepPersonPin: true }).catch(() => {});
+      }
+      setForm({ ...v, pickedPin: null });
       setMsg(`${v.name} saved.` +
         (result.warnings?.length ? ` ${result.warnings.join(' ')}` : ''));
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1456,8 +1463,9 @@ export default function CustomerRecord({ session }: { session: Session }) {
           </nav>
           {part === 'addresses' ? (
             <>
-              <AddressesPanel customerId={c.id} />
-              <LocationPinsPanel customerId={c.id} />
+              <AddressesPanel key={addrVersion} customerId={c.id} onSaved={() => setAddrVersion((v) => v + 1)} />
+              <LocationPinsPanel version={addrVersion} customerId={c.id}
+                                 onAddressChanged={() => { setAddrVersion((v) => v + 1); void readForm(); void load(); }} />
             </>
           ) : part === 'people' ? (
             // Sub-accounts (2 Dec 2026): who signs in to this account, and what each can see.
